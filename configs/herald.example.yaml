@@ -1,26 +1,28 @@
-# Herald Configuration
-# Copy to ~/.config/herald/herald.yaml and adjust values.
+# Herald 配置示例 / example configuration
+# 复制到 ~/.config/herald/herald.yaml 后按需修改。
 
 server:
-  # Herald listens on localhost only — use Traefik for external access
+  # 只监听本机，由反向代理（Caddy / nginx / Traefik）对外暴露并终止 TLS。
   host: "127.0.0.1"
   port: 8420
-  # Public URL (used for OAuth redirects)
-  public_url: "https://herald.example.com"
-  # Log level: debug, info, warn, error
+  # 对外可见的地址。可以带路径前缀（部署在共享域名的子路径下）：
+  #   https://mcp.icmp.day/status  → MCP 端点为 https://mcp.icmp.day/status/mcp
+  # /mcp、OAuth 各端点、.well-known 元数据都会自动带上该前缀。
+  public_url: "https://mcp.icmp.day/status"
+  # 日志级别：debug, info, warn, error
   log_level: "info"
-  # Optional log file (in addition to stdout)
+  # 可选：额外写一份 JSON 日志文件
   # log_file: "~/.config/herald/herald.log"
 
 auth:
-  # OAuth 2.1 for Claude Chat Custom Connector
+  # OAuth 2.1 + PKCE，供 claude.ai Custom Connector（主线程）使用
   client_id: "herald-claude-chat"
-  # Client secret is auto-generated and stored in ~/.config/herald/secret
-  # To override, set HERALD_CLIENT_SECRET env var or uncomment:
+  # client secret 首次启动自动生成并保存在配置目录下的 secret 文件。
+  # 也可以用环境变量 HERALD_CLIENT_SECRET 覆盖：
   # client_secret: "${HERALD_CLIENT_SECRET}"
   access_token_ttl: 1h
   refresh_token_ttl: 720h
-  # Allowed redirect URIs (exact match, no wildcards)
+  # 允许的回调地址（精确匹配）
   redirect_uris:
     - "https://claude.ai/oauth/callback"
     - "https://claude.ai/api/oauth/callback"
@@ -28,8 +30,8 @@ auth:
 
 database:
   path: "~/.config/herald/herald.db"
-  retention_days: 90
 
 rate_limit:
-  requests_per_minute: 60
-  burst: 10
+  # 每个 Bearer token 的限流（主线程 / 项目 token / 线程 token 各自独立计数）
+  requests_per_minute: 300
+  burst: 200

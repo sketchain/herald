@@ -11,22 +11,22 @@
 - **JAMAIS de `--dangerously-skip-permissions`** dans les commandes Claude Code lancées par Herald.
 - **JAMAIS de prompt injection** : Herald ne modifie, n'enrichit et n'injecte RIEN dans les prompts utilisateur transmis à Claude Code. Le prompt part tel quel.
 - Les messages de commit suivent le format Conventional Commits : `feat:`, `fix:`, `refactor:`, `test:`, `chore:`, `docs:`.
-- Messages de commit en anglais, concis, descriptifs. Exemple : `feat(executor): add stream-json output parsing`.
+- Messages de commit en anglais, concis, descriptifs. Exemple : `feat(registry): add todo reordering`.
 - Avant de commit, toujours lancer `make lint` et `make test`. Ne commit que du code qui passe.
 - **Zero CGO**. Tout le code doit compiler avec `CGO_ENABLED=0`. C'est non négociable pour la cross-compilation et le déploiement en binaire unique.
-- **Au début d'une conversation sur le développement de Herald** : appeler `list_tasks` pour vérifier si des tâches sont en cours ou récentes, avant de supposer qu'aucun travail n'est en cours.
 
 ---
 
 ## 📦 LE PROJET
 
-Herald est un serveur MCP (Model Context Protocol) self-hosted en Go qui connecte nativement Claude Chat (claude.ai / app mobile) à Claude Code (CLI terminal) via le protocole officiel Custom Connectors d'Anthropic.
+Herald (fork de btouchard/herald, nouveau nom à définir) est un **registre d'état de travail multi-agents** : un serveur MCP (Streamable HTTP) self-hosted en Go.
 
-**Problème résolu** : Claude Chat et Claude Code sont deux systèmes totalement isolés. Herald est le pont qui permet de rester dans Claude Chat tout en exécutant des tâches sur son poste de travail local via Claude Code.
+- Les **threads** (agents, p. ex. des sessions Claude Code) enregistrent et mettent à jour, via MCP, leur activité courante, leur statut et leurs todos dans un projet.
+- Le **thread principal** (claude.ai via Custom Connector + OAuth) a une vue d'ensemble et tous les droits.
 
-**Ce que Herald est** : un serveur MCP Streamable HTTP exposant des outils (start_task, check_task, get_result...) que Claude Chat appelle nativement via Custom Connectors.
+Trois identités partagent `/mcp`, distinguées par le Bearer token : OAuth (principal, tous droits), `pt_…` (token projet : `open_thread` uniquement), `tt_…` (token thread : son propre thread uniquement). Tokens `pt_`/`tt_` : 32 octets `crypto/rand`, seul le hash SHA-256 est stocké.
 
-**Ce que Herald n'est PAS** : un wrapper CLI, une WebUI, un bot Telegram, un proxy API Anthropic, un outil qui outrepasse les instructions de Claude Code.
+**Ce que Herald n'est plus** : un pont d'exécution distante de Claude Code (executor, git, tunnel ngrok, notifications push : supprimés).
 
 ---
 
@@ -34,118 +34,64 @@ Herald est un serveur MCP (Model Context Protocol) self-hosted en Go qui connect
 
 ### Principes fondamentaux
 
-- **Binaire unique** : tout est embarqué dans un seul exécutable Go (~15-20MB). Pas de Docker requis pour tourner.
-- **Async-first** : chaque tâche Claude Code est un goroutine. Le pattern principal est start/check/result (polling côté MCP). Les tâches de type `linked` (créées via `herald_push`) représentent des sessions Claude Code poussées depuis le terminal pour continuation à distance.
-- **Stateless MCP, stateful backend** : le serveur MCP traite chaque requête indépendamment. L'état vit dans SQLite + mémoire.
-- **Fail-safe** : si Herald crash, les processus Claude Code en cours continuent. Les résultats sont persistés sur disque.
-- **KISS** : pas de sur-ingénierie. Si une abstraction n'a qu'une seule implémentation probable, ne pas créer d'interface prématurément. Herald est un outil, pas un framework.
+- **Binaire unique** : tout est embarqué dans un seul exécutable Go. Pas de Docker requis pour tourner.
+- **Stateless MCP, stateful backend** : chaque requête est authentifiée indépendamment ; l'état vit dans SQLite.
+- **Permissions explicites** : chaque appel hors droits renvoie une erreur `forbidden` explicite, jamais un échec silencieux.
+- **Historique** : chaque écriture ajoute un `event` dans la même transaction.
+- **KISS** : pas d'interface prématurée si une seule implémentation est probable.
 
 ### Flux principal
 
 ```
-Claude Chat (mobile/web)
-  → HTTPS (MCP Streamable HTTP + OAuth 2.1 Bearer Token)
-  → Traefik (reverse proxy, TLS termination)
-  → Herald Server (Go binary, port 8420)
-    → MCP Handler (/mcp)
-    → Task Manager (goroutines)
-    → Executor Registry (pluggable backends, default: Claude Code)
-    → SQLite (persistence)
-    → MCP Notifications (server push via SSE)
-
-Claude Code (terminal, via herald_push)
-  → Herald Server
-    → Task Manager (creates linked task, type=linked, status=linked)
-    → SQLite (persistence)
-  → Claude Chat can later list_tasks + start_task to resume
+Claude Chat (claude.ai) ─ OAuth 2.1 Bearer ─┐
+Agent (Claude Code)     ─ pt_… / tt_… ──────┼→ Reverse proxy (TLS, sous-chemin possible)
+                                            └→ Herald (127.0.0.1:8420)
+                                                 → router (préfixe de public_url, découverte OAuth)
+                                                 → middleware BearerAuth (identité dans le contexte)
+                                                 → MCP tools (matrice de permissions)
+                                                 → registry.Service (règles d'accès)
+                                                 → store (SQLite)
 ```
 
 ### Structure du projet
 
 ```
 herald/
-├── cmd/
-│   └── herald/
-│       └── main.go                 # Entry point : config → wiring → start
+├── cmd/herald/main.go              # Entry point : config → wiring → start
 ├── internal/
-│   ├── config/
-│   │   ├── config.go               # Struct de configuration
-│   │   └── loader.go               # Chargement YAML + env vars + defaults
-│   ├── mcp/
-│   │   ├── server.go               # Setup serveur MCP (mcp-go)
-│   │   ├── tools.go                # Enregistrement des outils MCP
-│   │   ├── handlers/
-│   │   │   ├── start_task.go       # Tool: start_task
-│   │   │   ├── check_task.go       # Tool: check_task
-│   │   │   ├── get_result.go       # Tool: get_result
-│   │   │   ├── list_tasks.go       # Tool: list_tasks
-│   │   │   ├── cancel_task.go      # Tool: cancel_task
-│   │   │   ├── get_diff.go         # Tool: get_diff
-│   │   │   ├── list_projects.go    # Tool: list_projects
-│   │   │   ├── read_file.go        # Tool: read_file
-│   │   │   ├── herald_push.go      # Tool: herald_push (bidirectional bridge)
-│   │   │   └── get_logs.go         # Tool: get_logs
-│   │   └── middleware/
-│   │       ├── auth.go             # OAuth token validation middleware
-│   │       ├── ratelimit.go        # Rate limiting middleware
-│   │       └── security.go         # Security headers middleware
-│   ├── executor/
-│   │   ├── executor.go             # Interface Executor + Capabilities
-│   │   ├── registry.go             # Pluggable executor registry (Register/Get/Available)
-│   │   ├── kill.go                 # GracefulKill (shared POSIX utility)
-│   │   ├── prompt.go               # Prompt file management (work_dir)
-│   │   └── claude/
-│   │       ├── claude.go           # Claude Code executor (os/exec, auto-registers as "claude-code")
-│   │       └── stream.go           # Parsing stream-json output
-│   ├── task/
-│   │   ├── manager.go              # Task lifecycle management
-│   │   └── task.go                 # Task struct et états
+│   ├── config/                     # Configuration YAML + env + defaults
+│   ├── auth/                       # OAuth 2.1 + PKCE (Custom Connector), JWT, secret
 │   ├── store/
-│   │   ├── store.go                # Interface Store
-│   │   ├── sqlite.go               # Implémentation SQLite (modernc.org/sqlite)
+│   │   ├── sqlite.go               # SQLite (modernc.org/sqlite), OAuth tokens/codes
+│   │   ├── registry.go             # projects / threads / todos / events
 │   │   └── migrations.go           # Schema migrations
-│   ├── notify/
-│   │   ├── notifier.go             # Interface Notifier + NotificationHub
-│   │   └── mcp.go                  # MCP server notifications (push via SSE)
-│   ├── auth/
-│   │   ├── oauth.go                # OAuth 2.1 server (authorization code + PKCE)
-│   │   ├── token.go                # JWT token generation/validation
-│   │   ├── secret.go               # Secret auto-generation and persistence
-│   │   ├── store.go                # Token storage interface
-│   │   └── sqlitestore.go          # Token storage SQLite implementation
-│   ├── project/
-│   │   ├── project.go              # Struct Project
-│   │   └── manager.go              # Chargement et validation projets
-│   └── git/
-│       └── git.go                  # Git operations (diff, branch info)
-├── configs/
-│   └── herald.example.yaml         # Configuration exemple
-├── Dockerfile                      # Multi-stage build (Go 1.26 → scratch)
-├── docker-compose.yml              # Minimal Herald deployment
-├── Makefile
-├── go.mod
-├── go.sum
-├── LICENSE                         # AGPL-3.0
-├── README.md
-├── CHANGELOG.md
-└── CLAUDE.md                       # Ce fichier
+│   ├── registry/
+│   │   ├── identity.go             # Identités, tokens pt_/tt_, contexte
+│   │   └── service.go              # Règles métier et permissions
+│   ├── mcp/
+│   │   ├── server.go               # Setup serveur MCP (mcp-go), filtre d'outils
+│   │   ├── tools.go                # Définition des outils + matrice de permissions
+│   │   ├── handlers.go             # Handlers + formatage des réponses
+│   │   └── middleware/             # BearerAuth, rate limit, security headers
+│   └── router/router.go            # Routes HTTP, préfixe de chemin, découverte OAuth
+├── configs/herald.example.yaml
+├── Dockerfile / docker-compose.yml
+├── Makefile, go.mod, go.sum, LICENSE (AGPL-3.0), README.md, CHANGELOG.md
+└── CLAUDE.md
 ```
 
 ### Règles de dépendances
 
 ```
 cmd/herald (wiring)
-  └── internal/mcp        → internal/task, internal/project, internal/auth
-  └── internal/task        → internal/executor, internal/store, internal/notify
-  └── internal/executor    → (os/exec, rien d'interne)
+  └── internal/router      → internal/auth, internal/mcp/middleware
+  └── internal/mcp         → internal/registry
+  └── internal/registry    → internal/store
   └── internal/store       → (modernc.org/sqlite, rien d'interne)
-  └── internal/notify      → (net/http, rien d'interne)
 ```
 
-- Chaque package `internal/` est autonome et ne dépend pas des autres sauf via interfaces.
-- Le wiring (injection de dépendances) se fait dans `cmd/herald/main.go` uniquement.
-- `internal/executor` ne connaît RIEN du MCP ou de l'auth. Il exécute des commandes et rapporte des résultats.
-- `internal/store` ne connaît RIEN du MCP. Il persiste et requête des données.
+- Le wiring se fait dans `cmd/herald/main.go` uniquement.
+- `internal/store` ne connaît RIEN du MCP ni des permissions.
 
 ---
 
@@ -256,8 +202,8 @@ if bytes.Contains(prefix, []byte(`"type":"result"`)) {
 - Petites interfaces : 1 à 3 méthodes max.
 - Les interfaces clés du projet :
   - `store.Store` — persistance (implémentée par SQLite)
-  - `executor.Executor` — exécution de tâches (implémentée par Claude Code)
-  - `notify.Notifier` — envoi de notifications (implémentée par MCPNotifier)
+  - `middleware.TokenResolver` — résolution des tokens `pt_`/`tt_` (implémentée par `registry.Service`)
+  - `auth.AuthStore` — persistance OAuth
 
 ### Concurrence
 
@@ -281,36 +227,17 @@ if bytes.Contains(prefix, []byte(`"type":"result"`)) {
 
 ## 🔐 SÉCURITÉ — RÈGLES CRITIQUES
 
-Herald expose Claude Code sur le réseau. La sécurité n'est pas optionnelle.
+Herald expose l'état de travail de tous les projets sur le réseau. La sécurité n'est pas optionnelle.
 
 ### Règles de sécurité inviolables
 
-1. **Herald écoute sur `127.0.0.1` uniquement.** Jamais sur `0.0.0.0`. Traefik gère l'exposition réseau et le TLS (ou ngrok tunnel optionnel — voir config `tunnel.enabled`).
-2. **OAuth 2.1 avec PKCE** obligatoire pour le endpoint MCP. Aucune requête MCP sans Bearer token valide.
-3. **Pas de `--dangerously-skip-permissions`** par défaut. Les `allowed_tools` sont passés explicitement à Claude Code par projet.
-4. **Path traversal prevention** sur `read_file` : le path résolu doit toujours rester sous le répertoire du projet. Utiliser `filepath.Abs` + `strings.HasPrefix`.
+1. **Herald écoute sur `127.0.0.1` uniquement.** Jamais sur `0.0.0.0`. Le reverse proxy gère l'exposition réseau et le TLS.
+2. **Aucune requête MCP sans Bearer token valide** : OAuth 2.1 + PKCE (principal) ou token `pt_`/`tt_` connu.
+3. **Tokens projet/thread** : jamais stockés en clair (hash SHA-256 uniquement), retournés une seule fois.
+4. **Matrice de permissions** : toute nouvelle opération doit être vérifiée dans `registry.Service` ET déclarée dans `toolRoles` (`internal/mcp/tools.go`), avec un test dans la matrice.
 5. **Rate limiting** : 200 requêtes/minute par token. Configurable mais activé par défaut.
-6. **Timeouts obligatoires** : chaque tâche a un timeout (défaut 30 min, max configurable). Pas de tâche infinie.
-7. **Prompts jamais modifiés** : Herald transmet le prompt tel quel. Pas d'injection, pas d'enrichissement, pas de system prompt ajouté.
-8. **Tokens courte durée** : access token 1h, refresh token 30j, rotation à chaque refresh.
-9. **Audit trail** : chaque action (task create, cancel, file read) est loggée avec timestamp et identité.
-
-### Path traversal — implémentation obligatoire
-
-```go
-func safePath(projectRoot, requestedPath string) (string, error) {
-    absRoot, _ := filepath.Abs(projectRoot)
-    absPath, _ := filepath.Abs(filepath.Join(projectRoot, requestedPath))
-    if !strings.HasPrefix(absPath, absRoot+string(filepath.Separator)) {
-        return "", fmt.Errorf("path traversal detected: %s", requestedPath)
-    }
-    return absPath, nil
-}
-```
-
-Cette fonction DOIT être appelée dans `read_file` et dans toute opération touchant au filesystem d'un projet.
-
----
+6. **Tokens OAuth courte durée** : access token 1h, refresh token 30j, rotation à chaque refresh.
+7. **Audit trail** : chaque écriture ajoute un `event` (acteur, action, avant/après, horodatage).
 
 ## 🧪 STRATÉGIE DE TESTS
 
@@ -324,7 +251,7 @@ Cette fonction DOIT être appelée dans `read_file` et dans toute opération tou
 
 ```
          ╱  E2E (Herald + Claude Code réel)   ╲    ← Optionnel, CI avec API key
-        ╱   Intégration (SQLite, filesystem)    ╲   ← Handlers MCP + store + executor mock
+        ╱   Intégration (SQLite, filesystem)    ╲   ← MCP via HTTP + store SQLite réel
        ╱    Unitaire (logique pure)               ╲  ← Stream parser, queue, config, git ops
 ```
 
@@ -372,7 +299,7 @@ func TestQueue_WhenUrgentPriority_ExecutesBeforeNormal(t *testing.T) {
 **Intégration** (`tests/integration/`, build tag `//go:build integration`) :
 
 - SQLite en mémoire pour les tests store.
-- Mock executor (pas de vrai Claude Code) pour les tests task lifecycle.
+- SQLite réel (fichier temporaire) pour les tests registry et router.
 - `httptest.Server` pour les tests handlers MCP et REST API.
 
 **Goroutine leak tests** (Go 1.26) :
@@ -404,11 +331,12 @@ make lint
 
 ### Couverture minimale
 
-- Stream parser, queue, config loader : > 80%.
+- Registry service, config loader : > 80%.
 - MCP handlers : tester les cas d'erreur et les edge cases.
 - Store SQLite : tester CRUD + migrations.
 - Auth OAuth : tester le flow complet (authorize → code → token → refresh → revoke).
-- Executor : tester avec mock (pas de vrai Claude Code en CI).
+- Permissions : matrice identité × outil via HTTP (`internal/router/router_test.go`).
+- Déploiement sous-chemin : découverte OAuth + `/mcp` avec préfixe.
 
 ---
 
@@ -450,23 +378,15 @@ Le docker-compose est fourni pour un déploiement minimal de Herald. Il requiert
 ### Go
 
 - Fichiers : `snake_case.go`
-- Packages : un seul mot lowercase (`executor`, `notify`, `auth`, `store`, `task`)
+- Packages : un seul mot lowercase (`registry`, `router`, `auth`, `store`)
 - Interfaces : nom descriptif sans préfixe `I` (`Store`, pas `IStore`)
 - Mocks : préfixe `mock` (`mockStore`, `mockExecutor`)
 - Fichiers de test : `*_test.go` colocalisés avec le code testé
 - Build tags pour les tests d'intégration : `//go:build integration`
 
-### IDs de tâches
+### IDs
 
-Format : `herald-{8 hex chars}` — Exemple : `herald-a1b2c3d4`
-
-```go
-func GenerateTaskID() string {
-    b := make([]byte, 4)
-    rand.Read(b)
-    return fmt.Sprintf("herald-%x", b)
-}
-```
+Préfixe + 12 hex aléatoires : `prj_…`, `thr_…`, `todo_…`. Tokens : `pt_…` / `tt_…` + 43 caractères base64url.
 
 ### Configuration
 
@@ -476,7 +396,6 @@ func GenerateTaskID() string {
 
 ### Git
 
-- Branches de travail Herald : `herald/{task-id-short}-{description}`
 - Branches dev : `feat/description`, `fix/description`, `refactor/description`
 - Commits : `type(scope): description` en anglais
 
@@ -486,46 +405,17 @@ func GenerateTaskID() string {
 
 ### Outils MCP exposés
 
-Herald expose exactement 10 outils MCP via le endpoint `/mcp` :
+17 outils, descriptions bilingues (anglais / chinois) indiquant quand les appeler. Voir le README pour la liste et la matrice.
 
-| Outil | Description | Critique |
-|---|---|---|
-| `start_task` | Lance une tâche Claude Code, retourne task_id | Cœur du produit |
-| `check_task` | Statut et progression d'une tâche | Cœur du produit |
-| `get_result` | Résultat complet (summary/full/json) | Cœur du produit |
-| `list_tasks` | Liste des tâches avec filtres | |
-| `cancel_task` | Annule une tâche (SIGTERM → SIGKILL) | |
-| `get_diff` | Diff Git des changements d'une tâche | |
-| `list_projects` | Projets configurés + état Git | |
-| `read_file` | Lire un fichier d'un projet (path-safe) | ⚠️ Sécurité |
-| `herald_push` | Push session Claude Code vers Herald (pont bidirectionnel) | |
-| `get_logs` | Logs et historique | |
+- Principal : `create_project`, `rotate_project_token`, `update_project_info`, `project_overview`, `list_threads`, `get_thread`, `rename_thread`, `hide_thread`, `unhide_thread`, `open_thread` (+ écritures côté thread avec `thread_id`)
+- Token projet : `open_thread`
+- Token thread : `get_my_thread`, `set_current`, `set_status`, `add_todo`, `update_todo`, `remove_todo`, `hide_self`
+
+Un thread caché redevient visible au prochain appel d'outil avec son propre token (seul moyen de « reprise »).
 
 ### Réponses MCP
 
-Les réponses doivent être formatées pour être lisibles dans Claude Chat. Utiliser des emojis, des puces, et une structure claire :
-
-```
-✅ Task completed
-
-• ID: herald-a1b2c3d4
-• Project: my-api
-• Duration: 3m 45s
-• Cost: $0.34
-• Files: 4 modified (+127/-23 lines)
-
-Summary: Added rate limiting middleware...
-
-💡 Use get_diff to see changes, or get_result for full output.
-```
-
-### Gestion des prompts longs
-
-Claude Code a des limites quand le prompt dépasse ~7000 chars en argument CLI. Stratégie obligatoire :
-
-1. Écrire le prompt dans `{work_dir}/tasks/{task_id}/prompt.md`
-2. Piper via stdin : `cat prompt.md | claude -p --output-format stream-json`
-3. Ne JAMAIS passer un long prompt en argument de ligne de commande
+Réponses lisibles dans Claude Chat (emojis, puces). Erreurs : `❌ [code] message bilingue` avec `code` ∈ `forbidden`, `not_found`, `invalid_argument`, `conflict`.
 
 ---
 
@@ -535,17 +425,16 @@ Claude Code a des limites quand le prompt dépasse ~7000 chars en argument CLI. 
 2. [ ] `make test` passe (unit + race detector)
 3. [ ] Le code compile avec `CGO_ENABLED=0`
 4. [ ] Pas de secrets, tokens, ou mots de passe en dur
-5. [ ] Pas de `--dangerously-skip-permissions` dans le code
-6. [ ] Path traversal prevention sur tout accès filesystem
-7. [ ] Le message de commit est en Conventional Commits, en anglais, sans mention d'IA
-8. [ ] Pas de `git push`
+5. [ ] Nouvelle opération : permission vérifiée + test dans la matrice
+6. [ ] Le message de commit est en Conventional Commits, en anglais, sans mention d'IA
+7. [ ] Pas de `git push`
 
 ---
 
 ## 🔄 WORKFLOW DE DÉVELOPPEMENT
 
 1. **Comprendre** : lire l'issue/la demande complètement avant de coder.
-2. **Concevoir** : identifier les composants touchés (executor? store? MCP handler?).
+2. **Concevoir** : identifier les composants touchés (store? registry? MCP handler? router?).
 3. **Implémenter** : écrire le code avec les tests unitaires correspondants.
 4. **Tester** : `make test` passe, `make lint` passe.
 5. **Vérifier la sécurité** : path traversal? injection? timeout? rate limit?

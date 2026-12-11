@@ -206,3 +206,37 @@ server:
 	assert.Equal(t, "127.0.0.1", cfg.Server.Host, "default host should be preserved")
 	assert.Equal(t, 300, cfg.RateLimit.RequestsPerMinute, "default rate limit should be preserved")
 }
+
+func TestLoadFromFile_PublicURL_AcceptsPathPrefixAndTrimsSlash(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{name: "bare host", in: "https://status.example.com", want: "https://status.example.com"},
+		{name: "path prefix", in: "https://mcp.example.com/status", want: "https://mcp.example.com/status"},
+		{name: "trailing slash", in: "https://mcp.example.com/status/", want: "https://mcp.example.com/status"},
+		{name: "relative", in: "/status", wantErr: true},
+		{name: "query", in: "https://mcp.example.com/status?x=1", wantErr: true},
+		{name: "scheme", in: "ftp://mcp.example.com", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+			require.NoError(t, os.WriteFile(tmpFile, []byte("server:\n  public_url: \""+tt.in+"\"\n"), 0600))
+
+			cfg, err := LoadFromFile(tmpFile)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "public_url")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Server.PublicURL)
+		})
+	}
+}

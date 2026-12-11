@@ -27,8 +27,7 @@ type AuthConfig struct {
 }
 
 type DatabaseConfig struct {
-	Path          string `yaml:"path"`
-	RetentionDays int    `yaml:"retention_days"`
+	Path string `yaml:"path"`
 }
 
 type RateLimitConfig struct {
@@ -55,8 +54,7 @@ func Defaults() *Config {
 			},
 		},
 		Database: DatabaseConfig{
-			Path:          "~/.config/herald/herald.db",
-			RetentionDays: 90,
+			Path: "~/.config/herald/herald.db",
 		},
 		RateLimit: RateLimitConfig{
 			RequestsPerMinute: 300,

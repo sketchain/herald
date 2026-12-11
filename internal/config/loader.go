@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,14 @@ func validate(cfg *Config) error {
 
 	if cfg.Server.Host == "0.0.0.0" {
 		return fmt.Errorf("server.host must not be 0.0.0.0 — Herald must listen on localhost only (use Traefik for external access)")
+	}
+
+	if cfg.Server.PublicURL != "" {
+		u, err := url.Parse(cfg.Server.PublicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("server.public_url must be an absolute http(s) URL without query or fragment (a path prefix is allowed), got %q", cfg.Server.PublicURL)
+		}
+		cfg.Server.PublicURL = strings.TrimRight(cfg.Server.PublicURL, "/")
 	}
 
 	cfg.Database.Path = ExpandHome(cfg.Database.Path)

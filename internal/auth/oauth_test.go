@@ -643,3 +643,60 @@ func computeS256Challenge(verifier string) string {
 	h := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(h[:])
 }
+
+func TestHandleToken_WhenClientSecretBasic_IssuesTokens(t *testing.T) {
+	t.Parallel()
+	oauth := newTestOAuth()
+	pkce := newTestPKCE()
+
+	authReq := httptest.NewRequest("GET", "/authorize?"+url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"test-client"},
+		"redirect_uri":          {testRedirectURI},
+		"code_challenge":        {pkce.Challenge},
+		"code_challenge_method": {"S256"},
+	}.Encode(), nil)
+	authW := httptest.NewRecorder()
+	oauth.HandleAuthorize(authW, authReq)
+	loc, err := url.Parse(authW.Header().Get("Location"))
+	require.NoError(t, err)
+
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {loc.Query().Get("code")},
+		"redirect_uri":  {testRedirectURI},
+		"code_verifier": {pkce.Verifier},
+	}
+	req := httptest.NewRequest("POST", "/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("test-client", "test-secret")
+	w := httptest.NewRecorder()
+	oauth.HandleToken(w, req)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	bad := httptest.NewRequest("POST", "/token", strings.NewReader(form.Encode()))
+	bad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	bad.SetBasicAuth("test-client", "wrong")
+	bw := httptest.NewRecorder()
+	oauth.HandleToken(bw, bad)
+	assert.Equal(t, http.StatusUnauthorized, bw.Code)
+}
+
+func TestHandleMetadata_WhenPublicURLHasPath_KeepsPrefix(t *testing.T) {
+	t.Parallel()
+	oauth := NewOAuthServer(config.AuthConfig{ClientID: "c", ClientSecret: "s"}, "https://mcp.example.test/status/")
+
+	w := httptest.NewRecorder()
+	oauth.HandleProtectedResourceMetadata(w, httptest.NewRequest("GET", "/", nil))
+	var prm map[string]interface{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &prm))
+	assert.Equal(t, "https://mcp.example.test/status/mcp", prm["resource"])
+
+	w = httptest.NewRecorder()
+	oauth.HandleOpenIDConfiguration(w, httptest.NewRequest("GET", "/", nil))
+	var oidc map[string]interface{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &oidc))
+	assert.Equal(t, "https://mcp.example.test/status", oidc["issuer"])
+	assert.Equal(t, "https://mcp.example.test/status/token", oidc["token_endpoint"])
+	assert.Equal(t, "https://mcp.example.test/status/jwks.json", oidc["jwks_uri"])
+}

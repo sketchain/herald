@@ -10,16 +10,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/btouchard/herald/internal/auth"
 	"github.com/btouchard/herald/internal/config"
 	heraldmcp "github.com/btouchard/herald/internal/mcp"
-	authmw "github.com/btouchard/herald/internal/mcp/middleware"
+	"github.com/btouchard/herald/internal/registry"
+	"github.com/btouchard/herald/internal/router"
 	"github.com/btouchard/herald/internal/store"
 )
 
@@ -170,21 +171,20 @@ func printBanner(cfg *config.Config) {
 		fmt.Fprintf(os.Stderr, "  Public URL:      %s\n", cfg.Server.PublicURL)
 	}
 	fmt.Fprintf(os.Stderr, "  Database:        %s\n", cfg.Database.Path)
-	// Custom Connector setup
-	var mcpURL string
-	switch {
-	case cfg.Server.PublicURL != "":
-		mcpURL = cfg.Server.PublicURL + "/mcp"
-	default:
-		mcpURL = fmt.Sprintf("http://%s/mcp", addr)
-	}
-
 	fmt.Fprintf(os.Stderr, "\n")
 	fmt.Fprintf(os.Stderr, "  Custom Connector (Claude Chat):\n")
-	fmt.Fprintf(os.Stderr, "    URL:           %s\n", mcpURL)
+	fmt.Fprintf(os.Stderr, "    URL:           %s\n", mcpURL(cfg))
 	fmt.Fprintf(os.Stderr, "    Client ID:     %s\n", cfg.Auth.ClientID)
 	fmt.Fprintf(os.Stderr, "    Client Secret: %s\n", cfg.Auth.ClientSecret)
 	fmt.Fprintf(os.Stderr, "\n")
+}
+
+// mcpURL is the externally visible URL of the /mcp endpoint.
+func mcpURL(cfg *config.Config) string {
+	if cfg.Server.PublicURL != "" {
+		return strings.TrimRight(cfg.Server.PublicURL, "/") + "/mcp"
+	}
+	return fmt.Sprintf("http://%s:%d/mcp", cfg.Server.Host, cfg.Server.Port)
 }
 
 // configDirFrom returns the config directory. If a config file path is given,
@@ -247,56 +247,40 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	slog.Info("database opened", "path", dbPath)
 
-	// --- MCP Server ---
-	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{
-		Version: version,
-	})
-
-	mcpHTTP := server.NewStreamableHTTPServer(mcpServer)
+	// --- Registry ---
+	reg := registry.NewService(db)
 
 	// --- OAuth Server (backed by SQLite) ---
 	authStore := auth.NewSQLiteAuthStore(db)
 	oauth := auth.NewOAuthServerWithStore(cfg.Auth, cfg.Server.PublicURL, authStore)
 	go oauth.StartCleanupLoop(ctx.Done())
 
+	// --- MCP Server ---
+	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{
+		Registry: reg,
+		MCPURL:   mcpURL(cfg),
+		Version:  version,
+	})
+	mcpHTTP := server.NewStreamableHTTPServer(mcpServer)
+
 	// --- HTTP Router ---
-	r := chi.NewRouter()
-	r.Use(authmw.SecurityHeaders)
-
-	// Protected Resource Metadata (RFC 9728) — required for MCP OAuth discovery
-	r.Get("/.well-known/oauth-protected-resource", oauth.HandleProtectedResourceMetadata)
-
-	// OAuth endpoints (no auth required, IP rate limited against brute force)
-	oauthLimiter := authmw.IPRateLimit(10, 5)
-	r.Group(func(r chi.Router) {
-		r.Use(oauthLimiter)
-		r.Get("/.well-known/oauth-authorization-server", oauth.HandleMetadata)
-		r.Get("/authorize", oauth.HandleAuthorize)
-		r.Post("/token", oauth.HandleToken)
+	handler, err := router.New(router.Options{
+		OAuth:          oauth,
+		Tokens:         reg,
+		MCP:            mcpHTTP,
+		RateLimit:      cfg.RateLimit,
+		OAuthRateLimit: 10,
+		OAuthBurst:     5,
 	})
-
-	// MCP endpoint (rate limited + Bearer token required)
-	resourceMetadataURL := cfg.Server.PublicURL + "/.well-known/oauth-protected-resource"
-	r.Group(func(r chi.Router) {
-		r.Use(authmw.RateLimit(cfg.RateLimit))
-		r.Use(authmw.BearerAuth(oauth, resourceMetadataURL))
-		r.Handle("/mcp", mcpHTTP)
-	})
-
-	// Favicon (embedded SVG — overrides parent domain favicon for Custom Connector icon)
-	r.Get("/favicon.ico", serveFavicon)
-	r.Get("/favicon.svg", serveFavicon)
-
-	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
+	if err != nil {
+		return fmt.Errorf("building router: %w", err)
+	}
 
 	// --- HTTP Server (local) ---
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      r,
+		Handler:      handler,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 5 * time.Minute,
 		IdleTimeout:  2 * time.Minute,
@@ -333,22 +317,4 @@ func run(ctx context.Context, cfg *config.Config) error {
 	}
 
 	return nil
-}
-
-// Herald favicon — yellow-green tilted rounded square with dark "H".
-const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-<g transform="rotate(-3 256 256)">
-<rect x="18" y="18" width="476" height="476" rx="95" fill="#c8ff00"/>
-<g fill="#0a0a0f">
-  <rect x="142" y="120" width="56" height="272" rx="8"/>
-  <rect x="314" y="120" width="56" height="272" rx="8"/>
-  <path d="M190 232 L322 220 L322 272 L190 284 Z"/>
-</g>
-</g>
-</svg>`
-
-func serveFavicon(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "image/svg+xml")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write([]byte(faviconSVG))
 }

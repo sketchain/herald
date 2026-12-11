@@ -115,7 +115,6 @@ auth:
 
 database:
   path: "~/.config/herald/herald.db"
-  retention_days: 90
 
 rate_limit:
   requests_per_minute: 60
