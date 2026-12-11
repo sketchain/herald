@@ -32,7 +32,6 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
-      - README_FR.md
       - LICENSE
       - CHANGELOG.md
       - configs/herald.example.yaml

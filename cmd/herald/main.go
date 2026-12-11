@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -19,15 +18,9 @@ import (
 
 	"github.com/btouchard/herald/internal/auth"
 	"github.com/btouchard/herald/internal/config"
-	"github.com/btouchard/herald/internal/executor"
-	_ "github.com/btouchard/herald/internal/executor/claude" // registers claude-code executor
 	heraldmcp "github.com/btouchard/herald/internal/mcp"
 	authmw "github.com/btouchard/herald/internal/mcp/middleware"
-	"github.com/btouchard/herald/internal/notify"
-	"github.com/btouchard/herald/internal/project"
 	"github.com/btouchard/herald/internal/store"
-	"github.com/btouchard/herald/internal/task"
-	"github.com/btouchard/herald/internal/tunnel"
 )
 
 var version = "dev"
@@ -166,7 +159,7 @@ func ensureClientSecret(cfg *config.Config, configPath string) error {
 }
 
 // printBanner displays a formatted startup summary with server info and OAuth credentials.
-func printBanner(cfg *config.Config, tunnelURL string) {
+func printBanner(cfg *config.Config) {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 
 	fmt.Fprintf(os.Stderr, "\n")
@@ -176,28 +169,10 @@ func printBanner(cfg *config.Config, tunnelURL string) {
 	if cfg.Server.PublicURL != "" {
 		fmt.Fprintf(os.Stderr, "  Public URL:      %s\n", cfg.Server.PublicURL)
 	}
-	if tunnelURL != "" {
-		fmt.Fprintf(os.Stderr, "  Tunnel:          %s (%s)\n", tunnelURL, cfg.Tunnel.Provider)
-	}
 	fmt.Fprintf(os.Stderr, "  Database:        %s\n", cfg.Database.Path)
-	fmt.Fprintf(os.Stderr, "  Max concurrent:  %d\n", cfg.Execution.MaxConcurrent)
-
-	// Projects
-	if len(cfg.Projects) > 0 {
-		names := make([]string, 0, len(cfg.Projects))
-		for name := range cfg.Projects {
-			names = append(names, name)
-		}
-		fmt.Fprintf(os.Stderr, "  Projects:        %s\n", strings.Join(names, ", "))
-	} else {
-		fmt.Fprintf(os.Stderr, "  Projects:        (none)\n")
-	}
-
 	// Custom Connector setup
 	var mcpURL string
 	switch {
-	case tunnelURL != "":
-		mcpURL = tunnelURL + "/mcp"
 	case cfg.Server.PublicURL != "":
 		mcpURL = cfg.Server.PublicURL + "/mcp"
 	default:
@@ -272,86 +247,14 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	slog.Info("database opened", "path", dbPath)
 
-	// --- Project Manager ---
-	pm := project.NewManager(cfg.Projects)
-	if err := pm.Validate(); err != nil {
-		return fmt.Errorf("project validation: %w", err)
-	}
-
-	// --- Executor ---
-	executorName := cfg.Execution.Executor
-	if executorName == "" {
-		executorName = "claude-code"
-	}
-	factory, ok := executor.Get(executorName)
-	if !ok {
-		return fmt.Errorf("unknown executor %q (available: %v)", executorName, executor.Available())
-	}
-	exec, err := factory(map[string]any{
-		"claude_path": cfg.Execution.ClaudePath,
-		"work_dir":    cfg.Execution.WorkDir,
-		"env":         cfg.Execution.Env,
-	})
-	if err != nil {
-		return fmt.Errorf("creating executor %q: %w", executorName, err)
-	}
-	slog.Info("executor loaded", "name", executorName, "capabilities", exec.Capabilities())
-
-	// --- Task Manager ---
-	tm := task.NewManager(exec, cfg.Execution.MaxConcurrent, cfg.Execution.MaxTimeout)
-
 	// --- MCP Server ---
 	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{
-		Projects:     pm,
-		Tasks:        tm,
-		Store:        db,
-		Execution:    cfg.Execution,
-		Capabilities: exec.Capabilities(),
-		Version:      version,
-	})
-
-	// --- Push Notifications ---
-	mcpNotifier := notify.NewMCPNotifier(mcpServer, 3*time.Second)
-	hub := notify.NewHub(mcpNotifier)
-	tm.SetNotifyFunc(func(e task.TaskEvent) {
-		hub.Notify(notify.Event{
-			Type:         e.Type,
-			TaskID:       e.TaskID,
-			Project:      e.Project,
-			Message:      e.Message,
-			MCPSessionID: e.MCPSessionID,
-		})
+		Version: version,
 	})
 
 	mcpHTTP := server.NewStreamableHTTPServer(mcpServer)
 
-	// --- Optional Tunnel (ngrok) ---
-	// Start tunnel BEFORE OAuth to ensure cfg.Server.PublicURL is set correctly
-	var tun tunnel.Tunnel
-	tunnelURL := ""
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
-
-	if cfg.Tunnel.Enabled {
-		slog.Info("tunnel enabled", "provider", cfg.Tunnel.Provider)
-
-		switch cfg.Tunnel.Provider {
-		case "ngrok":
-			tun = tunnel.NewNgrok(cfg.Tunnel.AuthToken, cfg.Tunnel.Domain)
-			publicURL, err := tun.Start(ctx, addr)
-			if err != nil {
-				return fmt.Errorf("tunnel failed to start (Herald cannot work without it): %w", err)
-			}
-			tunnelURL = publicURL
-			// Override PublicURL with tunnel URL for OAuth metadata
-			cfg.Server.PublicURL = tunnelURL
-			slog.Info("tunnel established", "public_url", tunnelURL)
-		default:
-			slog.Warn("unknown tunnel provider, ignoring", "provider", cfg.Tunnel.Provider)
-		}
-	}
-
 	// --- OAuth Server (backed by SQLite) ---
-	// Now uses the correct PublicURL (either from config or from tunnel)
 	authStore := auth.NewSQLiteAuthStore(db)
 	oauth := auth.NewOAuthServerWithStore(cfg.Auth, cfg.Server.PublicURL, authStore)
 	go oauth.StartCleanupLoop(ctx.Done())
@@ -390,6 +293,7 @@ func run(ctx context.Context, cfg *config.Config) error {
 	})
 
 	// --- HTTP Server (local) ---
+	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{
 		Addr:         addr,
 		Handler:      r,
@@ -398,7 +302,7 @@ func run(ctx context.Context, cfg *config.Config) error {
 		IdleTimeout:  2 * time.Minute,
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 1)
 
 	// Start local server
 	go func() {
@@ -408,26 +312,9 @@ func run(ctx context.Context, cfg *config.Config) error {
 		}
 	}()
 
-	// Start tunnel server (if tunnel was established)
-	var tunnelSrv *http.Server
-	if tun != nil && tunnelURL != "" {
-		tunnelSrv = &http.Server{
-			Handler:      r,
-			ReadTimeout:  30 * time.Second,
-			WriteTimeout: 5 * time.Minute,
-			IdleTimeout:  2 * time.Minute,
-		}
-		go func() {
-			slog.Info("starting tunnel server", "public_url", tunnelURL)
-			if err := tunnelSrv.Serve(tun.Listener()); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				errCh <- fmt.Errorf("tunnel server: %w", err)
-			}
-		}()
-	}
-
 	// Print banner after all servers are started
-	printBanner(cfg, tunnelURL)
-	slog.Info("herald is ready", "local", addr, "tunnel", tunnelURL)
+	printBanner(cfg)
+	slog.Info("herald is ready", "local", addr)
 
 	select {
 	case err := <-errCh:
@@ -437,22 +324,8 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	slog.Info("shutting down")
 
-	// Close tunnel first
-	if tun != nil {
-		if err := tun.Close(); err != nil {
-			slog.Warn("failed to close tunnel", "error", err)
-		}
-	}
-
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	if tunnelSrv != nil {
-		if err := tunnelSrv.Shutdown(shutdownCtx); err != nil {
-			slog.Warn("tunnel graceful shutdown timed out, forcing close", "error", err)
-			_ = tunnelSrv.Close()
-		}
-	}
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("graceful shutdown timed out, forcing close", "error", err)
