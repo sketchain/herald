@@ -21,6 +21,7 @@ import (
 	"github.com/sketchain/litmus/internal/auth"
 	"github.com/sketchain/litmus/internal/config"
 	litmusmcp "github.com/sketchain/litmus/internal/mcp"
+	authmw "github.com/sketchain/litmus/internal/mcp/middleware"
 	"github.com/sketchain/litmus/internal/registry"
 	"github.com/sketchain/litmus/internal/router"
 	"github.com/sketchain/litmus/internal/store"
@@ -317,13 +318,16 @@ func run(ctx context.Context, cfg *config.Config) error {
 	mcpHTTP := server.NewStreamableHTTPServer(mcpServer)
 
 	// --- HTTP Router ---
+	trusted, err := config.ParseTrustedProxies(cfg.Server.TrustedProxies)
+	if err != nil {
+		return fmt.Errorf("configuring trusted proxies: %w", err)
+	}
 	handler, err := router.New(router.Options{
 		OAuth:          oauth,
 		Tokens:         reg,
 		MCP:            mcpHTTP,
 		RateLimit:      cfg.RateLimit,
-		OAuthRateLimit: 10,
-		OAuthBurst:     5,
+		TrustedProxies: authmw.NewTrustedProxies(trusted),
 	})
 	if err != nil {
 		return fmt.Errorf("building router: %w", err)

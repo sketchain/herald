@@ -3,8 +3,8 @@ package middleware
 import (
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +136,9 @@ func RateLimit(cfg config.RateLimitConfig) func(http.Handler) http.Handler {
 }
 
 // IPRateLimit returns per-IP rate limiting middleware for unauthenticated endpoints.
-func IPRateLimit(requestsPerMinute, burst int) func(http.Handler) http.Handler {
+// The client IP is resolved with clientIP: X-Forwarded-For is only honoured when
+// the connection comes from one of the trusted proxies.
+func IPRateLimit(requestsPerMinute, burst int, trusted TrustedProxies) func(http.Handler) http.Handler {
 	if requestsPerMinute <= 0 {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -145,7 +147,7 @@ func IPRateLimit(requestsPerMinute, burst int) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			key := clientIP(r)
+			key := clientIP(r, trusted)
 
 			allowed, retryAfter := rl.allow(key)
 			if !allowed {
@@ -175,20 +177,89 @@ func extractBearerToken(r *http.Request) string {
 	return parts[1]
 }
 
-// clientIP extracts the client IP address from the request.
-// It checks X-Forwarded-For first (for Traefik), then falls back to RemoteAddr.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take the first IP (original client)
-		if i := strings.IndexByte(xff, ','); i != -1 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
+// TrustedProxies is the set of reverse proxy addresses whose X-Forwarded-For
+// header is believed. The zero value trusts nobody.
+type TrustedProxies struct {
+	prefixes []netip.Prefix
+}
 
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
+// NewTrustedProxies builds the set from parsed prefixes (see
+// config.ParseTrustedProxies).
+func NewTrustedProxies(prefixes []netip.Prefix) TrustedProxies {
+	return TrustedProxies{prefixes: prefixes}
+}
+
+// contains reports whether addr belongs to a trusted proxy. IPv4-mapped IPv6
+// addresses are matched as IPv4.
+func (t TrustedProxies) contains(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	for _, p := range t.prefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseHostAddr parses "ip", "ip:port" or "[ipv6]:port".
+func parseHostAddr(s string) (netip.Addr, bool) {
+	s = strings.TrimSpace(s)
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.Unmap().WithZone(""), true
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap().WithZone(""), true
+	}
+	return netip.Addr{}, false
+}
+
+// clientIP returns the address used as the rate-limit key.
+//
+// X-Forwarded-For can be forged by anyone, so it is only read when the direct
+// peer (RemoteAddr) is a trusted proxy. Then the chain is walked from the right
+// (the hop closest to us), skipping trusted proxies: the first untrusted entry
+// is the client. Entries that do not parse count as untrusted (keyed as
+// "unparsed:<entry>"). If every entry
+// is trusted, the leftmost one is used. Otherwise RemoteAddr is the client and
+// X-Forwarded-For is ignored.
+func clientIP(r *http.Request, trusted TrustedProxies) string {
+	remote, ok := parseHostAddr(r.RemoteAddr)
+	if !ok {
 		return r.RemoteAddr
 	}
-	return host
+	if !trusted.contains(remote) {
+		return remote.String()
+	}
+
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for _, hop := range strings.Split(header, ",") {
+			hops = append(hops, strings.TrimSpace(hop))
+		}
+	}
+	if len(hops) == 0 {
+		return remote.String()
+	}
+	var leftmost netip.Addr
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, ok := parseHostAddr(hops[i])
+		if !ok {
+			return unparsedKey(hops[i])
+		}
+		if !trusted.contains(addr) {
+			return addr.String()
+		}
+		leftmost = addr
+	}
+	return leftmost.String()
+}
+
+// unparsedKey is the rate-limit key for an X-Forwarded-For entry that is not an
+// IP address. It is bounded so a malformed header cannot create huge keys.
+func unparsedKey(hop string) string {
+	const maxLen = 64
+	if len(hop) > maxLen {
+		hop = hop[:maxLen]
+	}
+	return "unparsed:" + hop
 }

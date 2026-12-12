@@ -22,6 +22,16 @@ server:
   log_level: "info"
   # 可选：额外写一份 JSON 日志文件
   # log_file: "~/.config/litmus/litmus.log"
+  # 受信任的反向代理（IP 或 CIDR）。只有直接连进来的地址落在这里面时，才读取
+  # X-Forwarded-For 来确定客户端 IP（用于 /authorize、/token 的按 IP 限流）：
+  # 从右往左跳过受信任的地址，第一个不受信任的就是客户端。其他来源的请求
+  # 一律按它自己的地址计数，伪造的 X-Forwarded-For 会被忽略。
+  # 反代和 Litmus 在同一台机器上直接运行时用默认值即可；Docker 部署见
+  # docker-compose.yml（容器看到的对端是 Docker 网络的网关地址）。
+  # 环境变量 LITMUS_TRUSTED_PROXIES（逗号分隔）会替换整个列表。
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
 
 auth:
   # OAuth 2.1 + PKCE 的客户端，都以「主线程」身份接入，每个 client 各有一份 secret。
@@ -57,3 +67,7 @@ rate_limit:
   # 每个 Bearer token 的限流（主线程 / 项目 token / 线程 token 各自独立计数）
   requests_per_minute: 300
   burst: 200
+  # 每个客户端 IP 在 OAuth 端点（/authorize、/token）上的限流，防暴力尝试。
+  # 客户端 IP 的判定见 server.trusted_proxies。设为 0 关闭。
+  oauth_requests_per_minute: 10
+  oauth_burst: 5

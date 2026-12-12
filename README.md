@@ -166,6 +166,7 @@ make docker       # 本地构建镜像 litmus:dev
 | `LITMUS_PUBLIC_URL` | `server.public_url` |
 | `LITMUS_LOG_LEVEL` | `server.log_level` |
 | `LITMUS_DB_PATH` | `database.path`（默认 `~/.config/litmus/litmus.db`） |
+| `LITMUS_TRUSTED_PROXIES` | `server.trusted_proxies`，逗号分隔，替换整个列表（默认 `127.0.0.1/32,::1/128`；设为空字符串表示不信任任何代理） |
 | `LITMUS_CLIENT_SECRET_<ID>` | 某个 OAuth client 的 secret（见下方「OAuth client」） |
 
 secret 只能放在环境变量或 secret 文件里，不要写进 YAML。
@@ -237,7 +238,19 @@ litmus rotate-secret                       # 轮换全部 client
 
 ### 反向代理
 
-除了 `/status/` 本身，**建议把根路径下带 `/status` 后缀的三个 `.well-known` 地址也转发过来**：RFC 8414 / RFC 9728 规定的发现地址是在域名根部插入 `.well-known`，客户端会优先请求这些地址。它们带了 `/status` 后缀，不会和同域名下的其他服务冲突。
+**受信任代理与客户端 IP**：`/authorize`、`/token` 按客户端 IP 限流（`rate_limit.oauth_requests_per_minute`，默认每分钟 10 次、突发 `oauth_burst` 5 次）。客户端 IP 这样确定：
+
+- 直接连进来的地址（RemoteAddr）**不在** `server.trusted_proxies` 里：就用这个地址，`X-Forwarded-For` 完全忽略。客户端自己带上伪造的 `X-Forwarded-For` 没有任何作用。
+- 直接连进来的地址**在** `server.trusted_proxies` 里：读 `X-Forwarded-For`，从右往左跳过属于受信任代理的地址，第一个不受信任的就是客户端（解析不了的条目也当作不受信任）；如果全都受信任，取最左边那个。不支持 `X-Real-IP`。
+
+`trusted_proxies` 是 IP 或 CIDR 列表，默认 `["127.0.0.1/32", "::1/128"]`，即反代和 Litmus 在同一台机器上直接运行的情况。多级代理（例如 CDN → 反代 → Litmus）时，把每一级都加进去。只加你自己控制的代理：列表里的地址可以替任何人声明来源 IP。
+
+反代必须把客户端地址**追加**到 `X-Forwarded-For`：
+
+- **Caddy**：`reverse_proxy` 默认就会带上 `X-Forwarded-For`，不用额外配置。
+- **nginx**：需要写 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`（下面的示例里已经有）。不写的话 Litmus 只能看到 nginx 自己的地址，所有用户共用同一份限流额度。
+
+**路由**：除了 `/status/` 本身，**建议把根路径下带 `/status` 后缀的三个 `.well-known` 地址也转发过来**：RFC 8414 / RFC 9728 规定的发现地址是在域名根部插入 `.well-known`，客户端会优先请求这些地址。它们带了 `/status` 后缀，不会和同域名下的其他服务冲突。
 
 Caddy：
 
@@ -298,8 +311,24 @@ services:
     environment:
       - LITMUS_LOG_LEVEL=info
       # - LITMUS_PUBLIC_URL=https://mcp.icmp.day/status
+      # 宿主机上的反代经端口映射进来，容器看到的对端是下面网络的网关
+      - LITMUS_TRUSTED_PROXIES=127.0.0.1/32,::1/128,172.31.240.1
     restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.240.0/24    # 固定网段，让网关地址可预期；冲突时自行换一个
+          gateway: 172.31.240.1
 ```
+
+**容器里的受信任代理**：反代经 Docker 网桥连进容器时，Litmus 看到的 RemoteAddr 不是 `127.0.0.1`，而是网桥的网关地址：
+
+- **反代跑在宿主机上**（Caddy / nginx 访问 `127.0.0.1:8420`）：请求经端口映射进入容器，对端是该 compose 网络的网关。上面的示例给网络固定了网段 `172.31.240.0/24`，所以信任网关 `172.31.240.1`。不固定网段时，可以用 `docker network inspect <项目名>_default` 查网关地址（默认网桥 `docker0` 一般是 `172.17.0.1`）。
+- **反代也是容器**，并且和 Litmus 在同一个 compose 网络里：对端是反代容器自己的地址。给它分配固定 IP（`networks.default.ipv4_address`）并信任这个 IP；不要信任整个网段，否则同网络里的其他容器也能伪造来源。
+
+不配置的话不会出安全问题，只是所有请求都按网关地址计数，大家共用同一份 OAuth 限流额度。
 
 ```bash
 mkdir -p config data

@@ -83,6 +83,9 @@ const (
 	EnvPublicURL    = "LITMUS_PUBLIC_URL"
 	EnvLogLevel     = "LITMUS_LOG_LEVEL"
 	EnvDatabasePath = "LITMUS_DB_PATH"
+	// EnvTrustedProxies replaces server.trusted_proxies: comma-separated IPs /
+	// CIDR ranges (empty string = trust no proxy).
+	EnvTrustedProxies = "LITMUS_TRUSTED_PROXIES"
 	// EnvClientSecretPrefix + the normalized client ID holds that client's
 	// secret; see ClientSecretEnv.
 	EnvClientSecretPrefix = "LITMUS_CLIENT_SECRET_"
@@ -124,6 +127,9 @@ func applyEnv(cfg *Config) error {
 			return fmt.Errorf("%s must be a number, got %q", EnvPort, v)
 		}
 		cfg.Server.Port = port
+	}
+	if v, ok := os.LookupEnv(EnvTrustedProxies); ok {
+		cfg.Server.TrustedProxies = strings.Split(v, ",")
 	}
 	for i := range cfg.Auth.Clients {
 		if v := os.Getenv(ClientSecretEnv(cfg.Auth.Clients[i].ID)); v != "" {
@@ -189,6 +195,17 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("server.public_url must be an absolute http(s) URL without query or fragment (a path prefix is allowed), got %q", cfg.Server.PublicURL)
 		}
 		cfg.Server.PublicURL = strings.TrimRight(cfg.Server.PublicURL, "/")
+	}
+
+	if _, err := ParseTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+		return err
+	}
+
+	if cfg.RateLimit.OAuthRequestsPerMinute < 0 || cfg.RateLimit.OAuthBurst < 0 {
+		return fmt.Errorf("rate_limit.oauth_requests_per_minute and rate_limit.oauth_burst must not be negative")
+	}
+	if cfg.RateLimit.OAuthRequestsPerMinute > 0 && cfg.RateLimit.OAuthBurst < 1 {
+		return fmt.Errorf("rate_limit.oauth_burst must be at least 1 when OAuth rate limiting is enabled")
 	}
 
 	if err := validateAuth(&cfg.Auth); err != nil {

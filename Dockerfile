@@ -30,6 +30,9 @@ COPY --from=builder /out/ /
 # Inside the container Litmus must listen on all interfaces so the published
 # port reaches it. Publish it on the host's loopback only (127.0.0.1:8420:8420)
 # and put a TLS reverse proxy in front.
+# Behind that proxy the container sees the Docker network gateway as the peer,
+# not 127.0.0.1: set LITMUS_TRUSTED_PROXIES (see docker-compose.yml) so the
+# per-IP OAuth rate limit uses the real client address from X-Forwarded-For.
 ENV LITMUS_HOST=0.0.0.0 \
     LITMUS_PORT=8420 \
     LITMUS_DB_PATH=/data/litmus.db
