@@ -21,6 +21,7 @@ import (
 	"github.com/sketchain/litmus/internal/auth"
 	"github.com/sketchain/litmus/internal/config"
 	litmusmcp "github.com/sketchain/litmus/internal/mcp"
+	authmw "github.com/sketchain/litmus/internal/mcp/middleware"
 	"github.com/sketchain/litmus/internal/registry"
 	"github.com/sketchain/litmus/internal/router"
 	"github.com/sketchain/litmus/internal/store"
@@ -63,7 +64,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  serve           Start the Litmus server\n")
 	fmt.Fprintf(os.Stderr, "  check           Validate configuration\n")
 	fmt.Fprintf(os.Stderr, "  health          Check if the server is running\n")
-	fmt.Fprintf(os.Stderr, "  rotate-secret   Generate a new client secret (invalidates sessions)\n")
+	fmt.Fprintf(os.Stderr, "  rotate-secret   Generate new OAuth client secrets (--client <id> for one client; invalidates its sessions)\n")
 	fmt.Fprintf(os.Stderr, "  version         Print version\n")
 }
 
@@ -78,9 +79,9 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
-	// Load or auto-generate client secret (env var takes precedence)
-	if err := ensureClientSecret(cfg, *configPath); err != nil {
-		slog.Error("failed to load client secret", "error", err)
+	// Load or auto-generate each client's secret (env var takes precedence)
+	if err := ensureClientSecrets(cfg, *configPath); err != nil {
+		slog.Error("failed to load client secrets", "error", err)
 		os.Exit(1)
 	}
 
@@ -144,35 +145,59 @@ func defaultHealthPort() int {
 func cmdRotateSecret(args []string) {
 	fs := flag.NewFlagSet("rotate-secret", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to config file")
+	clientID := fs.String("client", "", "client id to rotate (default: every configured client)")
 	_ = fs.Parse(args) // ExitOnError handles errors
 
-	dir := configDirFrom(*configPath)
-	secret, err := auth.RotateSecret(dir)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "configuration error: %v\n", err)
 		os.Exit(1)
 	}
-	_ = secret // don't print the secret itself
-	fmt.Println("Secret rotated. Restart Litmus to apply. All existing sessions will be invalidated.")
+
+	var targets []config.ClientConfig
+	for _, c := range cfg.Auth.Clients {
+		if *clientID == "" || c.ID == *clientID {
+			targets = append(targets, c)
+		}
+	}
+	if len(targets) == 0 {
+		fmt.Fprintf(os.Stderr, "error: no client with id %q in auth.clients\n", *clientID)
+		os.Exit(1)
+	}
+
+	dir := configDirFrom(*configPath)
+	for _, c := range targets {
+		if _, err := auth.RotateSecret(dir, c.ID); err != nil {
+			fmt.Fprintf(os.Stderr, "error rotating %s: %v\n", c.ID, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Rotated secret of %s (%s): %s\n", c.Name, c.ID, filepath.Join(dir, auth.SecretFileName(c.ID)))
+		if os.Getenv(config.ClientSecretEnv(c.ID)) != "" {
+			fmt.Printf("  warning: %s is set and overrides the secret file\n", config.ClientSecretEnv(c.ID))
+		}
+	}
+	fmt.Println("Restart Litmus to apply. Sessions of the rotated clients are invalidated; reconnect them with the new secret.")
 }
 
-// ensureClientSecret loads the client secret into cfg.Auth.ClientSecret.
-// Priority: env var LITMUS_CLIENT_SECRET > config file value > auto-generated file.
-func ensureClientSecret(cfg *config.Config, configPath string) error {
-	// If the config already has a non-empty secret (from YAML with env var
-	// substitution), keep it.
-	if cfg.Auth.ClientSecret != "" {
-		return nil
-	}
-
+// ensureClientSecrets fills each client's secret.
+// Priority: env var LITMUS_CLIENT_SECRET_<ID> (already applied by the config
+// loader) > the client's secret.<id> file in the config directory, created
+// with a random secret on first start.
+func ensureClientSecrets(cfg *config.Config, configPath string) error {
 	dir := configDirFrom(configPath)
-	secret, err := auth.LoadOrCreateSecret(dir)
-	if err != nil {
-		return err
+	for i := range cfg.Auth.Clients {
+		c := &cfg.Auth.Clients[i]
+		if c.Secret != "" {
+			slog.Info("client secret loaded from environment", "client", c.ID, "env", config.ClientSecretEnv(c.ID))
+			continue
+		}
+		secret, err := auth.LoadOrCreateSecret(dir, c.ID)
+		if err != nil {
+			return fmt.Errorf("client %s: %w", c.ID, err)
+		}
+		c.Secret = secret
+		slog.Info("client secret loaded from file", "client", c.ID, "path", filepath.Join(dir, auth.SecretFileName(c.ID)))
 	}
-
-	cfg.Auth.ClientSecret = secret
-	slog.Info("client secret loaded from file", "path", filepath.Join(dir, "secret"))
 	return nil
 }
 
@@ -189,10 +214,15 @@ func printBanner(cfg *config.Config) {
 	}
 	fmt.Fprintf(os.Stderr, "  Database:        %s\n", cfg.Database.Path)
 	fmt.Fprintf(os.Stderr, "\n")
-	fmt.Fprintf(os.Stderr, "  Custom Connector (Claude Chat):\n")
-	fmt.Fprintf(os.Stderr, "    URL:           %s\n", mcpURL(cfg))
-	fmt.Fprintf(os.Stderr, "    Client ID:     %s\n", cfg.Auth.ClientID)
-	fmt.Fprintf(os.Stderr, "    Client Secret: %s\n", cfg.Auth.ClientSecret)
+	fmt.Fprintf(os.Stderr, "  MCP URL:         %s\n", mcpURL(cfg))
+	fmt.Fprintf(os.Stderr, "  Server URL:      %s   (Litmus-iOS)\n", strings.TrimSuffix(mcpURL(cfg), "/mcp"))
+	for _, c := range cfg.Auth.Clients {
+		fmt.Fprintf(os.Stderr, "\n")
+		fmt.Fprintf(os.Stderr, "  OAuth client %q:\n", c.Name)
+		fmt.Fprintf(os.Stderr, "    Client ID:     %s\n", c.ID)
+		fmt.Fprintf(os.Stderr, "    Client Secret: %s\n", c.Secret)
+		fmt.Fprintf(os.Stderr, "    Redirect URIs: %s\n", strings.Join(c.RedirectURIs, ", "))
+	}
 	fmt.Fprintf(os.Stderr, "\n")
 }
 
@@ -273,7 +303,10 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	// --- OAuth Server (backed by SQLite) ---
 	authStore := auth.NewSQLiteAuthStore(db)
-	oauth := auth.NewOAuthServerWithStore(cfg.Auth, cfg.Server.PublicURL, authStore)
+	oauth, err := auth.NewOAuthServerWithStore(cfg.Auth, cfg.Server.PublicURL, authStore)
+	if err != nil {
+		return fmt.Errorf("configuring OAuth: %w", err)
+	}
 	go oauth.StartCleanupLoop(ctx.Done())
 
 	// --- MCP Server ---
@@ -285,13 +318,16 @@ func run(ctx context.Context, cfg *config.Config) error {
 	mcpHTTP := server.NewStreamableHTTPServer(mcpServer)
 
 	// --- HTTP Router ---
+	trusted, err := config.ParseTrustedProxies(cfg.Server.TrustedProxies)
+	if err != nil {
+		return fmt.Errorf("configuring trusted proxies: %w", err)
+	}
 	handler, err := router.New(router.Options{
 		OAuth:          oauth,
 		Tokens:         reg,
 		MCP:            mcpHTTP,
 		RateLimit:      cfg.RateLimit,
-		OAuthRateLimit: 10,
-		OAuthBurst:     5,
+		TrustedProxies: authmw.NewTrustedProxies(trusted),
 	})
 	if err != nil {
 		return fmt.Errorf("building router: %w", err)

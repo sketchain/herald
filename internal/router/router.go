@@ -18,13 +18,15 @@ import (
 
 // Options are the dependencies of the HTTP handler.
 type Options struct {
-	OAuth     *auth.OAuthServer
-	Tokens    authmw.TokenResolver
-	MCP       http.Handler
+	OAuth  *auth.OAuthServer
+	Tokens authmw.TokenResolver
+	MCP    http.Handler
+	// RateLimit holds the per-token limit on /mcp and the per-IP limit on
+	// /authorize and /token (0 disables either).
 	RateLimit config.RateLimitConfig
-	// OAuthRateLimit is requests/minute per IP on /authorize and /token (0 disables).
-	OAuthRateLimit int
-	OAuthBurst     int
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed
+	// when resolving the client IP for the OAuth rate limit. Zero value: none.
+	TrustedProxies authmw.TrustedProxies
 }
 
 // BasePath returns the path prefix of a public URL ("" for a bare host).
@@ -83,7 +85,7 @@ func New(o Options) (http.Handler, error) {
 
 	// OAuth endpoints (no auth required, IP rate limited against brute force)
 	r.Group(func(r chi.Router) {
-		r.Use(authmw.IPRateLimit(o.OAuthRateLimit, o.OAuthBurst))
+		r.Use(authmw.IPRateLimit(o.RateLimit.OAuthRequestsPerMinute, o.RateLimit.OAuthBurst, o.TrustedProxies))
 		r.Get("/authorize", o.OAuth.HandleAuthorize)
 		r.Post("/token", o.OAuth.HandleToken)
 	})

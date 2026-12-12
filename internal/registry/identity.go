@@ -41,12 +41,16 @@ func (k Kind) String() string {
 // Identity is the authenticated caller of a request.
 type Identity struct {
 	Kind        Kind
+	ClientID    string // main thread: OAuth client_id
+	ClientName  string // main thread: OAuth client display name ("claude.ai", "iOS")
 	ProjectID   string // project and thread tokens
 	ProjectName string // project and thread tokens
 	ThreadID    string // thread tokens
 }
 
-// Actor is the identity as recorded in change events.
+// Actor is the identity as recorded in change events and as the latest
+// modifier of projects and threads: main:<client name>, project:<name> or
+// thread:<id>.
 func (id *Identity) Actor() string {
 	switch id.Kind {
 	case KindProject:
@@ -54,8 +58,22 @@ func (id *Identity) Actor() string {
 	case KindThread:
 		return "thread:" + id.ThreadID
 	default:
-		return "main"
+		if id.ClientName == "" {
+			return "main"
+		}
+		return "main:" + id.ClientName
 	}
+}
+
+// UserClientName is the OAuth client name of the Litmus-iOS app. Changes made
+// through it are made by the repository owner by hand, and are flagged as
+// such to every reader.
+const UserClientName = "iOS"
+
+// IsUserActor reports whether an actor is the owner editing on iOS.
+func IsUserActor(actor string) bool {
+	client, ok := strings.CutPrefix(actor, "main:")
+	return ok && strings.EqualFold(client, UserClientName)
 }
 
 // Token prefixes distinguish token types without a lookup.

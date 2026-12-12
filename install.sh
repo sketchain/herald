@@ -105,13 +105,19 @@ server:
   log_level: "info"
 
 auth:
-  client_id: "litmus-claude-ai"
   access_token_ttl: 1h
   refresh_token_ttl: 720h
-  redirect_uris:
-    - "https://claude.ai/oauth/callback"
-    - "https://claude.ai/api/oauth/callback"
-    - "https://claude.ai/api/mcp/auth_callback"
+  clients:
+    - id: "litmus-claude-ai"
+      name: "claude.ai"
+      redirect_uris:
+        - "https://claude.ai/oauth/callback"
+        - "https://claude.ai/api/oauth/callback"
+        - "https://claude.ai/api/mcp/auth_callback"
+    - id: "litmus-ios"
+      name: "iOS"
+      redirect_uris:
+        - "litmus://oauth/callback"
 
 database:
   path: "~/.config/litmus/litmus.db"
@@ -122,12 +128,16 @@ rate_limit:
 EOF
 
     printf "\n  ✓ Config written to %s\n" "$CONFIG_FILE"
-    printf "  ✓ Secret will be auto-generated on first run\n\n"
+    printf "  ✓ Client secrets will be auto-generated on first run (%s/secret.<client id>)\n\n" "$CONFIG_DIR"
     printf "Start Litmus:\n"
     printf "  litmus serve\n\n"
     printf "Then add Custom Connector in Claude Chat:\n"
     printf "  URL: %s/mcp\n" "$public_url"
     printf "  Client ID: litmus-claude-ai\n"
+    printf "  Client Secret: shown at startup\n\n"
+    printf "Litmus-iOS app:\n"
+    printf "  Server: %s\n" "$public_url"
+    printf "  Client ID: litmus-ios\n"
     printf "  Client Secret: shown at startup\n\n"
 }
 

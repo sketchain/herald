@@ -91,6 +91,24 @@ func VerifyToken(tokenStr string, secret []byte) (*TokenClaims, error) {
 	return &claims, nil
 }
 
+// peekClaims decodes a JWT payload WITHOUT verifying it, to find out which
+// client's key to verify it with. Never trust the result on its own.
+func peekClaims(tokenStr string) (*TokenClaims, error) {
+	parts := strings.SplitN(tokenStr, ".", 3)
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("invalid token format")
+	}
+	payload, err := base64urlDecode(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("invalid payload encoding: %w", err)
+	}
+	var claims TokenClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, fmt.Errorf("invalid payload: %w", err)
+	}
+	return &claims, nil
+}
+
 // HashToken returns the SHA-256 hex hash of a token (for storage lookup).
 func HashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
