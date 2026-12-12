@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/btouchard/herald/internal/config"
+	"github.com/sketchain/litmus/internal/config"
 )
 
 // OAuthServer implements OAuth 2.1 with PKCE for Claude Chat Custom Connectors.
@@ -323,7 +323,7 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 	now := time.Now()
 
 	accessClaims := TokenClaims{
-		Subject:   "herald-user",
+		Subject:   "litmus-user",
 		ClientID:  clientID,
 		Scope:     scope,
 		TokenType: "access",
@@ -339,7 +339,7 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 	}
 
 	refreshClaims := TokenClaims{
-		Subject:   "herald-user",
+		Subject:   "litmus-user",
 		ClientID:  clientID,
 		Scope:     scope,
 		TokenType: "refresh",

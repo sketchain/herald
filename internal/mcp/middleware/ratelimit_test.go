@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/btouchard/herald/internal/config"
+	"github.com/sketchain/litmus/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

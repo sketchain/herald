@@ -2,7 +2,7 @@ package config
 
 import "time"
 
-// Config is the root configuration for Herald.
+// Config is the root configuration for Litmus.
 type Config struct {
 	Server    ServerConfig    `yaml:"server"`
 	Auth      AuthConfig      `yaml:"auth"`
@@ -44,7 +44,7 @@ func Defaults() *Config {
 			LogLevel: "info",
 		},
 		Auth: AuthConfig{
-			ClientID:        "herald-claude-chat",
+			ClientID:        "litmus-claude-ai",
 			AccessTokenTTL:  1 * time.Hour,
 			RefreshTokenTTL: 30 * 24 * time.Hour,
 			RedirectURIs: []string{
@@ -54,7 +54,7 @@ func Defaults() *Config {
 			},
 		},
 		Database: DatabaseConfig{
-			Path: "~/.config/herald/herald.db",
+			Path: "~/.config/litmus/litmus.db",
 		},
 		RateLimit: RateLimitConfig{
 			RequestsPerMinute: 300,

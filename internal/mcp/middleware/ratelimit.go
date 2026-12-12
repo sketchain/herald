@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/btouchard/herald/internal/config"
+	"github.com/sketchain/litmus/internal/config"
 )
 
 // tokenBucket implements a simple token bucket rate limiter.

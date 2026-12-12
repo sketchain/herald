@@ -22,11 +22,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/config"
-	heraldmcp "github.com/btouchard/herald/internal/mcp"
-	"github.com/btouchard/herald/internal/registry"
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/config"
+	litmusmcp "github.com/sketchain/litmus/internal/mcp"
+	"github.com/sketchain/litmus/internal/registry"
+	"github.com/sketchain/litmus/internal/store"
 	_ "modernc.org/sqlite"
 )
 
@@ -56,7 +56,7 @@ func newEnv(t *testing.T, publicURL string) *env {
 	cfg.ClientID = testClientID
 	cfg.ClientSecret = testClientSecret
 	oauth := auth.NewOAuthServerWithStore(cfg, publicURL, auth.NewSQLiteAuthStore(db))
-	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{Registry: reg, MCPURL: publicURL + "/mcp", Version: "test"})
+	mcpServer := litmusmcp.NewServer(&litmusmcp.Deps{Registry: reg, MCPURL: publicURL + "/mcp", Version: "test"})
 
 	h, err := New(Options{OAuth: oauth, Tokens: reg, MCP: server.NewStreamableHTTPServer(mcpServer)})
 	require.NoError(t, err)

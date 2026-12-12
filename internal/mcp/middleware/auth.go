@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/registry"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/registry"
 )
 
 // TokenResolver maps project / thread tokens to an identity.

@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/store"
 )
 
 // Thread statuses.

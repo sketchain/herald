@@ -1,17 +1,16 @@
 version: 2
 
-project_name: herald
+project_name: litmus
 
 before:
   hooks:
-    - go mod tidy
     - go vet ./...
     - go test ./... -count=1
 
 builds:
-  - id: herald
-    main: ./cmd/herald
-    binary: herald
+  - id: litmus
+    main: ./cmd/litmus
+    binary: litmus
     env:
       - CGO_ENABLED=0
     goos:
@@ -27,18 +26,23 @@ builds:
       - -X main.buildTime={{.Date}}
 
 archives:
-  - id: herald
-    format: tar.gz
+  - id: litmus
+    formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
       - LICENSE
       - CHANGELOG.md
-      - configs/herald.example.yaml
+      - configs/litmus.example.yaml
 
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
+
+release:
+  github:
+    owner: sketchain
+    name: litmus
 
 changelog:
   use: github

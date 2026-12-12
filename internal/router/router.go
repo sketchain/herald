@@ -11,9 +11,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/config"
-	authmw "github.com/btouchard/herald/internal/mcp/middleware"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/config"
+	authmw "github.com/sketchain/litmus/internal/mcp/middleware"
 )
 
 // Options are the dependencies of the HTTP handler.
@@ -130,14 +130,13 @@ func stripPrefix(base string, next http.Handler) http.Handler {
 	})
 }
 
-// Favicon — yellow-green tilted rounded square with dark "H".
+// Favicon — yellow-green tilted rounded square with dark "L".
 const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <g transform="rotate(-3 256 256)">
 <rect x="18" y="18" width="476" height="476" rx="95" fill="#c8ff00"/>
 <g fill="#0a0a0f">
-  <rect x="142" y="120" width="56" height="272" rx="8"/>
-  <rect x="314" y="120" width="56" height="272" rx="8"/>
-  <path d="M190 232 L322 220 L322 272 L190 284 Z"/>
+  <rect x="166" y="120" width="60" height="272" rx="8"/>
+  <rect x="166" y="332" width="190" height="60" rx="8"/>
 </g>
 </g>
 </svg>`

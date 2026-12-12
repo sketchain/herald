@@ -30,29 +30,29 @@ func TestLoadFromFile_ParsesYAML(t *testing.T) {
 server:
   host: "127.0.0.1"
   port: 9000
-  public_url: "https://herald.test.com"
+  public_url: "https://litmus.test.com"
   log_level: "debug"
 `
 
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	cfg, err := LoadFromFile(tmpFile)
 	require.NoError(t, err)
 
 	assert.Equal(t, 9000, cfg.Server.Port)
-	assert.Equal(t, "https://herald.test.com", cfg.Server.PublicURL)
+	assert.Equal(t, "https://litmus.test.com", cfg.Server.PublicURL)
 	assert.Equal(t, "debug", cfg.Server.LogLevel)
 }
 
 func TestLoadFromFile_ExpandsEnvVars(t *testing.T) {
-	t.Setenv("HERALD_TEST_SECRET", "super-secret-value")
+	t.Setenv("LITMUS_TEST_SECRET", "super-secret-value")
 
 	content := `
 auth:
-  client_secret: "${HERALD_TEST_SECRET}"
+  client_secret: "${LITMUS_TEST_SECRET}"
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	cfg, err := LoadFromFile(tmpFile)
@@ -61,7 +61,7 @@ auth:
 	assert.Equal(t, "super-secret-value", cfg.Auth.ClientSecret)
 }
 
-func TestLoadFromFile_RejectsBindAllInterfaces(t *testing.T) {
+func TestLoadFromFile_WhenHostIsAllInterfaces_ThenAccepted(t *testing.T) {
 	t.Parallel()
 
 	content := `
@@ -69,12 +69,65 @@ server:
   host: "0.0.0.0"
   port: 8420
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
-	_, err := LoadFromFile(tmpFile)
+	cfg, err := LoadFromFile(tmpFile)
+	require.NoError(t, err)
+	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
+}
+
+func TestLoadFromFile_WhenEnvSet_ThenEnvOverridesFile(t *testing.T) {
+	t.Setenv(EnvHost, "0.0.0.0")
+	t.Setenv(EnvPort, "9100")
+	t.Setenv(EnvPublicURL, "https://mcp.example.com/status/")
+	t.Setenv(EnvDatabasePath, "/data/litmus.db")
+	t.Setenv(EnvClientSecret, "from-env")
+
+	content := `
+server:
+  host: "127.0.0.1"
+  port: 8420
+auth:
+  client_secret: "from-file"
+`
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
+	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
+
+	cfg, err := LoadFromFile(tmpFile)
+	require.NoError(t, err)
+	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
+	assert.Equal(t, 9100, cfg.Server.Port)
+	assert.Equal(t, "https://mcp.example.com/status", cfg.Server.PublicURL)
+	assert.Equal(t, "/data/litmus.db", cfg.Database.Path)
+	assert.Equal(t, "from-env", cfg.Auth.ClientSecret)
+}
+
+func TestLoadFromFile_WhenEnvPortInvalid_ThenError(t *testing.T) {
+	t.Setenv(EnvPort, "abc")
+
+	_, err := LoadFromFile(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "0.0.0.0")
+	assert.Contains(t, err.Error(), EnvPort)
+}
+
+func TestIsLoopback(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		host string
+		want bool
+	}{
+		{"127.0.0.1", true},
+		{"::1", true},
+		{"localhost", true},
+		{"0.0.0.0", false},
+		{"192.168.1.10", false},
+		{"::", false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, IsLoopback(tt.host), tt.host)
+	}
 }
 
 func TestLoadFromFile_RejectsInvalidPort(t *testing.T) {
@@ -84,7 +137,7 @@ func TestLoadFromFile_RejectsInvalidPort(t *testing.T) {
 server:
   port: 99999
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	_, err := LoadFromFile(tmpFile)
@@ -95,7 +148,7 @@ server:
 func TestLoadFromFile_NonexistentFileReturnsDefaults(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := LoadFromFile("/tmp/herald-nonexistent-config-file.yaml")
+	cfg, err := LoadFromFile("/tmp/litmus-nonexistent-config-file.yaml")
 	require.NoError(t, err)
 
 	assert.Equal(t, 8420, cfg.Server.Port)
@@ -122,7 +175,7 @@ func TestExpandHome_LeavesAbsolutePathsUnchanged(t *testing.T) {
 func TestLoadFromFile_InvalidYAML_ReturnsError(t *testing.T) {
 	t.Parallel()
 
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("{{invalid yaml:::"), 0600))
 
 	_, err := LoadFromFile(tmpFile)
@@ -137,7 +190,7 @@ func TestLoadFromFile_RejectsPortZero(t *testing.T) {
 server:
   port: 0
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	_, err := LoadFromFile(tmpFile)
@@ -158,7 +211,7 @@ auth:
     - "https://example.com/callback"
     - "https://other.com/callback"
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	cfg, err := LoadFromFile(tmpFile)
@@ -179,7 +232,7 @@ rate_limit:
   requests_per_minute: 120
   burst: 20
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	cfg, err := LoadFromFile(tmpFile)
@@ -196,7 +249,7 @@ func TestLoadFromFile_PartialOverride_KeepsDefaults(t *testing.T) {
 server:
   port: 9999
 `
-	tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+	tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 	require.NoError(t, os.WriteFile(tmpFile, []byte(content), 0600))
 
 	cfg, err := LoadFromFile(tmpFile)
@@ -226,7 +279,7 @@ func TestLoadFromFile_PublicURL_AcceptsPathPrefixAndTrimsSlash(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tmpFile := filepath.Join(t.TempDir(), "herald.yaml")
+			tmpFile := filepath.Join(t.TempDir(), "litmus.yaml")
 			require.NoError(t, os.WriteFile(tmpFile, []byte("server:\n  public_url: \""+tt.in+"\"\n"), 0600))
 
 			cfg, err := LoadFromFile(tmpFile)

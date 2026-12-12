@@ -2,9 +2,9 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Herald, please report it responsibly.
+If you discover a security vulnerability in Litmus, please report it responsibly.
 
-**Email:** security@kolapsis.com
+Please use GitHub private vulnerability reporting: <https://github.com/sketchain/litmus/security/advisories/new>. Do not open a public issue.
 
 Please include:
 - Description of the vulnerability
@@ -20,7 +20,7 @@ Please include:
 
 ## Scope
 
-- Herald server (Go binary)
+- Litmus server (Go binary)
 - OAuth 2.1 implementation
 - MCP protocol handling
 - SQLite storage

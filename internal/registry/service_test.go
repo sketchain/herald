@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/store"
 )
 
 var mainID = &Identity{Kind: KindMain}

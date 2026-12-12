@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/btouchard/herald/internal/config"
+	"github.com/sketchain/litmus/internal/config"
 )
 
 const testRedirectURI = "https://callback.test/cb"
@@ -38,7 +38,7 @@ func newTestOAuth() *OAuthServer {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		RedirectURIs: []string{testRedirectURI},
-	}, "https://herald.test")
+	}, "https://litmus.test")
 }
 
 func TestHandleMetadata_ReturnsCorrectEndpoints(t *testing.T) {
@@ -55,9 +55,9 @@ func TestHandleMetadata_ReturnsCorrectEndpoints(t *testing.T) {
 	var meta map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
 
-	assert.Equal(t, "https://herald.test", meta["issuer"])
-	assert.Equal(t, "https://herald.test/authorize", meta["authorization_endpoint"])
-	assert.Equal(t, "https://herald.test/token", meta["token_endpoint"])
+	assert.Equal(t, "https://litmus.test", meta["issuer"])
+	assert.Equal(t, "https://litmus.test/authorize", meta["authorization_endpoint"])
+	assert.Equal(t, "https://litmus.test/token", meta["token_endpoint"])
 }
 
 func TestOAuthFlow_AuthorizeAndToken(t *testing.T) {
@@ -504,7 +504,7 @@ func TestHandleToken_WhenRedirectURIMismatch_Fails(t *testing.T) {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		RedirectURIs: []string{testRedirectURI, "https://other.test/cb"},
-	}, "https://herald.test")
+	}, "https://litmus.test")
 	pkce := newTestPKCE()
 
 	// Authorize with one redirect_uri
