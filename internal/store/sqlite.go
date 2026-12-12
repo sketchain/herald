@@ -40,7 +40,7 @@ func NewSQLiteStore(path string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("setting database file permissions: %w", err)
 	}
 
-	dsn := path + "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=ON"
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)

@@ -83,21 +83,54 @@ func (s *OAuthServer) Secret() []byte {
 	return s.secret
 }
 
+// PublicURL returns the externally visible base URL (scheme, host and any path prefix).
+func (s *OAuthServer) PublicURL() string {
+	return s.publicURL
+}
+
 // HandleMetadata serves the OAuth 2.1 server metadata (RFC 8414).
 // GET /.well-known/oauth-authorization-server
+// All URLs are derived from the public URL and therefore keep its path prefix.
 func (s *OAuthServer) HandleMetadata(w http.ResponseWriter, r *http.Request) {
-	metadata := map[string]interface{}{
+	writeJSON(w, s.authServerMetadata())
+}
+
+// HandleOpenIDConfiguration serves the same metadata at the OpenID discovery
+// location. MCP clients probe {prefix}/.well-known/openid-configuration as the
+// last discovery fallback, which is the only candidate that stays under the
+// path prefix when a reverse proxy routes nothing else to this server. The
+// OIDC-required fields are present so such clients accept the document; no
+// ID tokens are ever issued.
+// GET /.well-known/openid-configuration
+func (s *OAuthServer) HandleOpenIDConfiguration(w http.ResponseWriter, r *http.Request) {
+	metadata := s.authServerMetadata()
+	metadata["jwks_uri"] = s.publicURL + "/jwks.json"
+	metadata["subject_types_supported"] = []string{"public"}
+	metadata["id_token_signing_alg_values_supported"] = []string{"RS256"}
+	writeJSON(w, metadata)
+}
+
+// HandleJWKS serves an empty key set: access tokens are opaque to clients.
+// GET /jwks.json
+func (s *OAuthServer) HandleJWKS(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]interface{}{"keys": []interface{}{}})
+}
+
+func writeJSON(w http.ResponseWriter, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *OAuthServer) authServerMetadata() map[string]interface{} {
+	return map[string]interface{}{
 		"issuer":                                s.publicURL,
 		"authorization_endpoint":                s.publicURL + "/authorize",
 		"token_endpoint":                        s.publicURL + "/token",
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
-		"token_endpoint_auth_methods_supported": []string{"client_secret_post"},
+		"token_endpoint_auth_methods_supported": []string{"client_secret_post", "client_secret_basic"},
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(metadata)
 }
 
 // HandleProtectedResourceMetadata serves the Protected Resource Metadata (RFC 9728).
@@ -108,9 +141,7 @@ func (s *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *
 		"authorization_servers":    []string{s.publicURL},
 		"bearer_methods_supported": []string{"header"},
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(metadata)
+	writeJSON(w, metadata)
 }
 
 // HandleAuthorize handles the authorization endpoint.
@@ -209,8 +240,7 @@ func (s *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *OAuthServer) handleAuthorizationCode(w http.ResponseWriter, r *http.Request) {
 	code := r.FormValue("code")
-	clientID := r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
+	clientID, clientSecret := clientCredentials(r)
 	redirectURI := r.FormValue("redirect_uri")
 	codeVerifier := r.FormValue("code_verifier")
 
@@ -257,8 +287,7 @@ func (s *OAuthServer) handleAuthorizationCode(w http.ResponseWriter, r *http.Req
 
 func (s *OAuthServer) handleRefreshToken(w http.ResponseWriter, r *http.Request) {
 	refreshToken := r.FormValue("refresh_token")
-	clientID := r.FormValue("client_id")
-	clientSecret := r.FormValue("client_secret")
+	clientID, clientSecret := clientCredentials(r)
 
 	if clientID != s.clientID || !s.verifyClientSecret(clientSecret) {
 		tokenError(w, http.StatusUnauthorized, "invalid_client", "")
@@ -353,6 +382,21 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 		"refresh_token": refreshToken,
 		"scope":         scope,
 	})
+}
+
+// clientCredentials reads client credentials from HTTP Basic auth
+// (client_secret_basic) or, failing that, from the form (client_secret_post).
+func clientCredentials(r *http.Request) (id, secret string) {
+	if u, p, ok := r.BasicAuth(); ok {
+		if du, err := url.QueryUnescape(u); err == nil {
+			u = du
+		}
+		if dp, err := url.QueryUnescape(p); err == nil {
+			p = dp
+		}
+		return u, p
+	}
+	return r.FormValue("client_id"), r.FormValue("client_secret")
 }
 
 // verifyPKCE checks that SHA256(code_verifier) == code_challenge

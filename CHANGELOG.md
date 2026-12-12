@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Multi-agent status registry: projects (goal / direction / decisions), threads (current, status, hidden), ordered todos and an append-only event log (SQLite migration 2)
+- Three identities on `/mcp`, selected by Bearer token: main thread (OAuth), project token (`pt_…`, `open_thread` only), thread token (`tt_…`, own thread only); tokens are 32-byte random values stored as SHA-256 hashes and shown once
+- 17 MCP tools with bilingual (English / Chinese) descriptions; `tools/list` is filtered per identity and forbidden calls return explicit `forbidden` errors
+- Hidden threads are reclaimed automatically on the next tool call made with their own token
+- Path-prefix deployment: when `server.public_url` has a path, `/mcp`, OAuth endpoints and RFC 9728 / RFC 8414 metadata (prefixed and path-inserted) carry the prefix, with or without prefix stripping by the proxy; OpenID discovery fallback
+- `client_secret_basic` accepted at the token endpoint
+- `server.public_url` validation
+
+### Fixed
+
+- SQLite pragmas (WAL, busy timeout, foreign keys) now use modernc.org/sqlite `_pragma` syntax and actually apply
+
 ### Removed
 
 - Remote Claude Code execution stack: `internal/executor` (incl. `claude`), `internal/git`, `internal/tunnel` (ngrok), `internal/notify`, `internal/project`, `internal/task`
@@ -15,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Legacy `tasks` / `task_events` tables (dropped on startup, no data migration); schema tracking moved to `schema_migrations`
 - Remote download / ngrok / project steps from `install.sh` (local install only)
 - MkDocs site, French README and MCP registry manifest describing the legacy product
+- Unused `database.retention_days` option
 
 ## [0.1.1] — 2026-02-14
 
