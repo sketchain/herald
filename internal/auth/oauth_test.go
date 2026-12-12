@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/btouchard/herald/internal/config"
+	"github.com/sketchain/litmus/internal/config"
 )
 
 const testRedirectURI = "https://callback.test/cb"
@@ -34,11 +34,17 @@ func newTestPKCE() testPKCE {
 }
 
 func newTestOAuth() *OAuthServer {
-	return NewOAuthServer(config.AuthConfig{
-		ClientID:     "test-client",
-		ClientSecret: "test-secret",
-		RedirectURIs: []string{testRedirectURI},
-	}, "https://herald.test")
+	return mustOAuth(config.AuthConfig{Clients: []config.ClientConfig{
+		{ID: "test-client", Name: "test", Secret: "test-secret", RedirectURIs: []string{testRedirectURI}},
+	}}, "https://litmus.test")
+}
+
+func mustOAuth(cfg config.AuthConfig, publicURL string) *OAuthServer {
+	s, err := NewOAuthServer(cfg, publicURL)
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 func TestHandleMetadata_ReturnsCorrectEndpoints(t *testing.T) {
@@ -55,9 +61,9 @@ func TestHandleMetadata_ReturnsCorrectEndpoints(t *testing.T) {
 	var meta map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
 
-	assert.Equal(t, "https://herald.test", meta["issuer"])
-	assert.Equal(t, "https://herald.test/authorize", meta["authorization_endpoint"])
-	assert.Equal(t, "https://herald.test/token", meta["token_endpoint"])
+	assert.Equal(t, "https://litmus.test", meta["issuer"])
+	assert.Equal(t, "https://litmus.test/authorize", meta["authorization_endpoint"])
+	assert.Equal(t, "https://litmus.test/token", meta["token_endpoint"])
 }
 
 func TestOAuthFlow_AuthorizeAndToken(t *testing.T) {
@@ -500,11 +506,9 @@ func TestHandleAuthorize_WhenValidRedirectURI_Redirects(t *testing.T) {
 func TestHandleToken_WhenRedirectURIMismatch_Fails(t *testing.T) {
 	t.Parallel()
 
-	oauth := NewOAuthServer(config.AuthConfig{
-		ClientID:     "test-client",
-		ClientSecret: "test-secret",
-		RedirectURIs: []string{testRedirectURI, "https://other.test/cb"},
-	}, "https://herald.test")
+	oauth := mustOAuth(config.AuthConfig{Clients: []config.ClientConfig{
+		{ID: "test-client", Name: "test", Secret: "test-secret", RedirectURIs: []string{testRedirectURI, "https://other.test/cb"}},
+	}}, "https://litmus.test")
 	pkce := newTestPKCE()
 
 	// Authorize with one redirect_uri
@@ -684,7 +688,7 @@ func TestHandleToken_WhenClientSecretBasic_IssuesTokens(t *testing.T) {
 
 func TestHandleMetadata_WhenPublicURLHasPath_KeepsPrefix(t *testing.T) {
 	t.Parallel()
-	oauth := NewOAuthServer(config.AuthConfig{ClientID: "c", ClientSecret: "s"}, "https://mcp.example.test/status/")
+	oauth := mustOAuth(config.AuthConfig{Clients: []config.ClientConfig{{ID: "c", Name: "c", Secret: "s", RedirectURIs: []string{"https://x.test/cb"}}}}, "https://mcp.example.test/status/")
 
 	w := httptest.NewRecorder()
 	oauth.HandleProtectedResourceMetadata(w, httptest.NewRequest("GET", "/", nil))

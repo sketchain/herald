@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/registry"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/registry"
 )
 
 // TokenResolver maps project / thread tokens to an identity.
@@ -20,7 +20,8 @@ type TokenResolver interface {
 // identity in the request context:
 //   - pt_... project token  → project identity
 //   - tt_... thread token   → thread identity
-//   - anything else         → OAuth 2.1 access token → main thread
+//   - anything else         → OAuth 2.1 access token → main thread, tagged
+//     with the OAuth client that obtained it
 //
 // The resourceMetadataURL is included in the WWW-Authenticate header per RFC 9728.
 func BearerAuth(oauth *auth.OAuthServer, tokens TokenResolver, resourceMetadataURL string) func(http.Handler) http.Handler {
@@ -53,12 +54,17 @@ func BearerAuth(oauth *auth.OAuthServer, tokens TokenResolver, resourceMetadataU
 				}
 				who = id
 			} else {
-				if _, err := oauth.ValidateAccessToken(token); err != nil {
+				claims, err := oauth.ValidateAccessToken(token)
+				if err != nil {
 					slog.Debug("token validation failed", "error", err)
 					invalidToken(w, resourceMetadataURL, "invalid or expired token")
 					return
 				}
-				who = &registry.Identity{Kind: registry.KindMain}
+				who = &registry.Identity{
+					Kind:       registry.KindMain,
+					ClientID:   claims.ClientID,
+					ClientName: oauth.ClientName(claims.ClientID),
+				}
 			}
 
 			next.ServeHTTP(w, r.WithContext(registry.WithIdentity(r.Context(), who)))

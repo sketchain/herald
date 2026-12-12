@@ -11,20 +11,22 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/config"
-	authmw "github.com/btouchard/herald/internal/mcp/middleware"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/config"
+	authmw "github.com/sketchain/litmus/internal/mcp/middleware"
 )
 
 // Options are the dependencies of the HTTP handler.
 type Options struct {
-	OAuth     *auth.OAuthServer
-	Tokens    authmw.TokenResolver
-	MCP       http.Handler
+	OAuth  *auth.OAuthServer
+	Tokens authmw.TokenResolver
+	MCP    http.Handler
+	// RateLimit holds the per-token limit on /mcp and the per-IP limit on
+	// /authorize and /token (0 disables either).
 	RateLimit config.RateLimitConfig
-	// OAuthRateLimit is requests/minute per IP on /authorize and /token (0 disables).
-	OAuthRateLimit int
-	OAuthBurst     int
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed
+	// when resolving the client IP for the OAuth rate limit. Zero value: none.
+	TrustedProxies authmw.TrustedProxies
 }
 
 // BasePath returns the path prefix of a public URL ("" for a bare host).
@@ -83,7 +85,7 @@ func New(o Options) (http.Handler, error) {
 
 	// OAuth endpoints (no auth required, IP rate limited against brute force)
 	r.Group(func(r chi.Router) {
-		r.Use(authmw.IPRateLimit(o.OAuthRateLimit, o.OAuthBurst))
+		r.Use(authmw.IPRateLimit(o.RateLimit.OAuthRequestsPerMinute, o.RateLimit.OAuthBurst, o.TrustedProxies))
 		r.Get("/authorize", o.OAuth.HandleAuthorize)
 		r.Post("/token", o.OAuth.HandleToken)
 	})
@@ -130,14 +132,13 @@ func stripPrefix(base string, next http.Handler) http.Handler {
 	})
 }
 
-// Favicon — yellow-green tilted rounded square with dark "H".
+// Favicon — yellow-green tilted rounded square with dark "L".
 const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <g transform="rotate(-3 256 256)">
 <rect x="18" y="18" width="476" height="476" rx="95" fill="#c8ff00"/>
 <g fill="#0a0a0f">
-  <rect x="142" y="120" width="56" height="272" rx="8"/>
-  <rect x="314" y="120" width="56" height="272" rx="8"/>
-  <path d="M190 232 L322 220 L322 272 L190 284 Z"/>
+  <rect x="166" y="120" width="60" height="272" rx="8"/>
+  <rect x="166" y="332" width="190" height="60" rx="8"/>
 </g>
 </g>
 </svg>`

@@ -1,14 +1,43 @@
+# Litmus — docker compose example.
+#
+#   mkdir -p config data
+#   cp configs/litmus.example.yaml config/litmus.yaml   # then edit public_url
+#   docker compose up -d
+#
+# The port is published on the host's loopback only: put a TLS reverse proxy
+# (Caddy / nginx / Traefik) in front of 127.0.0.1:8420.
 services:
-  herald:
-    build: .
+  litmus:
+    image: sketchill/litmus:latest
+    # To build from source instead: comment out `image` and uncomment `build`.
+    # build: .
     ports:
-      - "8420:8420"
+      - "127.0.0.1:8420:8420"
     volumes:
-      - herald-data:/data
-      - ./configs/herald.example.yaml:/config/herald.yaml:ro
+      # Config directory: litmus.yaml + auto-generated OAuth client secrets secret.<client id> (must be writable).
+      - ./config:/config
+      # Data directory: SQLite database.
+      - ./data:/data
     environment:
-      - HERALD_CLIENT_SECRET=${HERALD_CLIENT_SECRET:-}
+      # Listening on 0.0.0.0 inside the container is set by the image (LITMUS_HOST).
+      # Optional overrides:
+      # - LITMUS_PUBLIC_URL=https://mcp.example.com/status
+      # - LITMUS_CLIENT_SECRET_LITMUS_CLAUDE_AI=${LITMUS_CLIENT_SECRET_LITMUS_CLAUDE_AI}
+      # - LITMUS_CLIENT_SECRET_LITMUS_IOS=${LITMUS_CLIENT_SECRET_LITMUS_IOS}
+      - LITMUS_LOG_LEVEL=info
+      # Reverse proxies whose X-Forwarded-For is believed (per-IP rate limit on
+      # /authorize and /token). A proxy on the host reaches the container through
+      # the port mapping, so Litmus sees the gateway of the network below
+      # (172.31.240.1), not 127.0.0.1. If the proxy runs as a container on this
+      # network instead, trust its fixed address rather than the whole subnet.
+      - LITMUS_TRUSTED_PROXIES=127.0.0.1/32,::1/128,172.31.240.1
     restart: unless-stopped
 
-volumes:
-  herald-data:
+# Fixed subnet so the trusted gateway address above is predictable.
+# Change it if it collides with another network on the host.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.240.0/24
+          gateway: 172.31.240.1

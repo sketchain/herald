@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Multiple OAuth clients: `auth.clients` (id, name, redirect_uris), each with its own secret from `LITMUS_CLIENT_SECRET_<ID>` or the auto-generated `secret.<client id>` file; defaults to `litmus-claude-ai` (claude.ai) and `litmus-ios` (iOS, `litmus://oauth/callback`). Authorization codes, access and refresh tokens are bound to the issuing client and JWTs are signed with a per-client key; `litmus rotate-secret --client <id>` rotates one client
+- Change source: the main thread identity carries its OAuth client; events record `main:<client name>`; projects and threads record their latest modifier (`updated_by`, SQLite migration 3, backfilled from events). Text output shows the source everywhere and flags changes made on iOS with "✏️ 用户在 iOS 上手动修改过 / edited by the user on iOS" (also visible to a thread token on its own thread)
+- `update_project_info` accepts `name` (unique, `conflict` otherwise) and `description`; `project_overview` accepts `include_hidden`
+- Every tool returns `structuredContent` with a declared `outputSchema` (RFC 3339 times); errors carry `{code, message}` with `isError`
+- `server.trusted_proxies` (IPs / CIDRs, default `127.0.0.1/32`, `::1/128`; env `LITMUS_TRUSTED_PROXIES`) and `rate_limit.oauth_requests_per_minute` / `rate_limit.oauth_burst` (default 10 / 5, previously hard-coded)
+
+### Security
+
+- The per-IP rate limit on `/authorize` and `/token` no longer trusts `X-Forwarded-For` unconditionally (a forged header bypassed it). The header is only read when the peer is a trusted proxy, and the client is the rightmost untrusted hop
+
+### Changed
+
+- Renamed the project from Herald to **Litmus**, without backward compatibility: Go module `github.com/sketchain/litmus`, binary and command `litmus` (`cmd/litmus`), environment variable prefix `LITMUS_`, default config `~/.config/litmus/litmus.yaml` (search path `/etc/litmus/litmus.yaml` < `~/.config/litmus/litmus.yaml` < `./litmus.yaml` < `$LITMUS_CONFIG`), example `configs/litmus.example.yaml`, default database `litmus.db`, default OAuth client ID `litmus-claude-ai`
+- `server.host` may now be a non-loopback address (e.g. `0.0.0.0`); the default stays `127.0.0.1` and a warning is logged when listening on a non-loopback address
+- Docker image listens on `0.0.0.0` inside the container (`LITMUS_HOST`), stores the database in `/data` and the config / client secret in `/config`; the compose example publishes `127.0.0.1:8420:8420` and mounts both directories
+- CI runs on pushes and pull requests to `dev` and `main`; golangci-lint bumped to v2.16.0 (built with Go 1.26)
+- Releases: every push to `main` bumps the patch number on top of `VERSION` (`0.1` → `v0.1.0`, `v0.1.1`, …), tags, publishes a GitHub Release with goreleaser and pushes multi-arch (`linux/amd64`, `linux/arm64`) images `sketchill/litmus:<version>` and `:latest`, all in one workflow (replaces the tag-triggered release workflow)
+
+### Added
+
+- Environment overrides `LITMUS_HOST`, `LITMUS_PORT`, `LITMUS_PUBLIC_URL`, `LITMUS_LOG_LEVEL`, `LITMUS_DB_PATH`
+- `litmus version` prints the injected version, commit and build time
+
 - Multi-agent status registry: projects (goal / direction / decisions), threads (current, status, hidden), ordered todos and an append-only event log (SQLite migration 2)
 - Three identities on `/mcp`, selected by Bearer token: main thread (OAuth), project token (`pt_…`, `open_thread` only), thread token (`tt_…`, own thread only); tokens are 32-byte random values stored as SHA-256 hashes and shown once
 - 17 MCP tools with bilingual (English / Chinese) descriptions; `tools/list` is filtered per identity and forbidden calls return explicit `forbidden` errors
@@ -23,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Single-client OAuth configuration (`auth.client_id`, `auth.client_secret`, `auth.redirect_uris`), the `secret` file and `HERALD_CLIENT_SECRET`; the old keys now fail with a migration hint
 - Remote Claude Code execution stack: `internal/executor` (incl. `claude`), `internal/git`, `internal/tunnel` (ngrok), `internal/notify`, `internal/project`, `internal/task`
 - All legacy MCP tools: `list_projects`, `start_task`, `check_task`, `get_result`, `list_tasks`, `cancel_task`, `get_diff`, `read_file`, `herald_push`, `get_logs`
 - `execution`, `projects`, `notifications` and `tunnel` configuration sections; `HERALD_NGROK_AUTHTOKEN`
@@ -30,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote download / ngrok / project steps from `install.sh` (local install only)
 - MkDocs site, French README and MCP registry manifest describing the legacy product
 - Unused `database.retention_days` option
+
+<!-- Versions below are upstream btouchard/herald releases, kept for history. -->
 
 ## [0.1.1] — 2026-02-14
 

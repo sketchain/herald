@@ -22,18 +22,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/config"
-	heraldmcp "github.com/btouchard/herald/internal/mcp"
-	"github.com/btouchard/herald/internal/registry"
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/config"
+	litmusmcp "github.com/sketchain/litmus/internal/mcp"
+	"github.com/sketchain/litmus/internal/registry"
+	"github.com/sketchain/litmus/internal/store"
 	_ "modernc.org/sqlite"
 )
 
-const (
-	testClientID     = "test-client"
-	testClientSecret = "test-secret"
-	testRedirect     = "https://claude.ai/api/mcp/auth_callback"
+// testClient is an OAuth client as configured in the test server.
+type testClient struct {
+	id, name, secret, redirect string
+}
+
+var (
+	claudeClient = testClient{id: "litmus-claude-ai", name: "claude.ai", secret: "claude-secret", redirect: "https://claude.ai/api/mcp/auth_callback"}
+	iosClient    = testClient{id: "litmus-ios", name: "iOS", secret: "ios-secret", redirect: "litmus://oauth/callback"}
 )
 
 type env struct {
@@ -53,10 +57,13 @@ func newEnv(t *testing.T, publicURL string) *env {
 
 	reg := registry.NewService(db)
 	cfg := config.Defaults().Auth
-	cfg.ClientID = testClientID
-	cfg.ClientSecret = testClientSecret
-	oauth := auth.NewOAuthServerWithStore(cfg, publicURL, auth.NewSQLiteAuthStore(db))
-	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{Registry: reg, MCPURL: publicURL + "/mcp", Version: "test"})
+	cfg.Clients = nil
+	for _, c := range []testClient{claudeClient, iosClient} {
+		cfg.Clients = append(cfg.Clients, config.ClientConfig{ID: c.id, Name: c.name, Secret: c.secret, RedirectURIs: []string{c.redirect}})
+	}
+	oauth, err := auth.NewOAuthServerWithStore(cfg, publicURL, auth.NewSQLiteAuthStore(db))
+	require.NoError(t, err)
+	mcpServer := litmusmcp.NewServer(&litmusmcp.Deps{Registry: reg, MCPURL: publicURL + "/mcp", Version: "test"})
 
 	h, err := New(Options{OAuth: oauth, Tokens: reg, MCP: server.NewStreamableHTTPServer(mcpServer)})
 	require.NoError(t, err)
@@ -91,9 +98,24 @@ func getJSON(t *testing.T, rawURL string) map[string]any {
 	return out
 }
 
-// oauthFlow runs authorize → token against the given endpoints (public URLs)
-// and returns the access token.
+// oauthFlow runs authorize → token as claude.ai against the given endpoints
+// (public URLs) and returns the access token.
 func (e *env) oauthFlow(t *testing.T, authorizeURL, tokenURL string) string {
+	t.Helper()
+	return e.oauthFlowAs(t, claudeClient, authorizeURL, tokenURL)
+}
+
+func (e *env) oauthFlowAs(t *testing.T, c testClient, authorizeURL, tokenURL string) string {
+	t.Helper()
+	tok := e.exchange(t, e.codeExchangeForm(t, c, authorizeURL), tokenURL)
+	access, _ := tok["access_token"].(string)
+	require.NotEmpty(t, access)
+	return access
+}
+
+// codeExchangeForm runs /authorize (PKCE) for the client and returns the form
+// that exchanges the resulting code at the token endpoint.
+func (e *env) codeExchangeForm(t *testing.T, c testClient, authorizeURL string) url.Values {
 	t.Helper()
 	verifier := "verifier-0123456789-0123456789-0123456789-abcdef"
 	sum := sha256.Sum256([]byte(verifier))
@@ -101,8 +123,8 @@ func (e *env) oauthFlow(t *testing.T, authorizeURL, tokenURL string) string {
 
 	q := url.Values{
 		"response_type":         {"code"},
-		"client_id":             {testClientID},
-		"redirect_uri":          {testRedirect},
+		"client_id":             {c.id},
+		"redirect_uri":          {c.redirect},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
 		"state":                 {"st"},
@@ -116,30 +138,39 @@ func (e *env) oauthFlow(t *testing.T, authorizeURL, tokenURL string) string {
 	code := loc.Query().Get("code")
 	require.NotEmpty(t, code, "authorization code in redirect: %s", loc)
 
-	form := url.Values{
+	return url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
-		"client_id":     {testClientID},
-		"client_secret": {testClientSecret},
-		"redirect_uri":  {testRedirect},
+		"client_id":     {c.id},
+		"client_secret": {c.secret},
+		"redirect_uri":  {c.redirect},
 		"code_verifier": {verifier},
 	}
-	resp, err = http.PostForm(e.local(t, tokenURL), form) //nolint:gosec,noctx // test server URL
+}
+
+// exchange posts a token request and returns the successful response.
+func (e *env) exchange(t *testing.T, form url.Values, tokenURL string) map[string]any {
+	t.Helper()
+	resp, err := http.PostForm(e.local(t, tokenURL), form) //nolint:gosec,noctx // test server URL
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var tok map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&tok))
-	access, _ := tok["access_token"].(string)
-	require.NotEmpty(t, access)
-	return access
+	return tok
 }
 
-// mainToken obtains a main-thread token through regular discovery.
+// mainToken obtains a main-thread token as claude.ai through regular discovery.
 func (e *env) mainToken(t *testing.T) string {
 	t.Helper()
+	return e.mainTokenAs(t, claudeClient)
+}
+
+// mainTokenAs obtains a main-thread token for the given OAuth client.
+func (e *env) mainTokenAs(t *testing.T, c testClient) string {
+	t.Helper()
 	meta := getJSON(t, e.local(t, e.publicURL+"/.well-known/oauth-authorization-server"))
-	return e.oauthFlow(t, meta["authorization_endpoint"].(string), meta["token_endpoint"].(string))
+	return e.oauthFlowAs(t, c, meta["authorization_endpoint"].(string), meta["token_endpoint"].(string))
 }
 
 func (e *env) connect(t *testing.T, mcpURL, token string) *client.Client {
@@ -159,18 +190,55 @@ func (e *env) connect(t *testing.T, mcpURL, token string) *client.Client {
 
 func call(t *testing.T, c *client.Client, tool string, args map[string]any) (string, bool) {
 	t.Helper()
+	res := callResult(t, c, tool, args)
+	return resultText(res), res.IsError
+}
+
+func callResult(t *testing.T, c *client.Client, tool string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
 	req := mcp.CallToolRequest{}
 	req.Params.Name = tool
 	req.Params.Arguments = args
 	res, err := c.CallTool(context.Background(), req)
 	require.NoError(t, err)
+	return res
+}
+
+func resultText(res *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, content := range res.Content {
 		if tc, ok := content.(mcp.TextContent); ok {
 			b.WriteString(tc.Text)
 		}
 	}
-	return b.String(), res.IsError
+	return b.String()
+}
+
+// structured returns a result's structuredContent as generic JSON.
+func structured(t *testing.T, res *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	require.NotNil(t, res.StructuredContent, "structuredContent missing: %s", resultText(res))
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+// outputSchemas returns each listed tool's outputSchema as generic JSON.
+func outputSchemas(t *testing.T, c *client.Client) map[string]map[string]any {
+	t.Helper()
+	res, err := c.ListTools(context.Background(), mcp.ListToolsRequest{})
+	require.NoError(t, err)
+	out := make(map[string]map[string]any, len(res.Tools))
+	for _, tool := range res.Tools {
+		raw, err := json.Marshal(tool.OutputSchema)
+		require.NoError(t, err)
+		var schema map[string]any
+		require.NoError(t, json.Unmarshal(raw, &schema))
+		out[tool.Name] = schema
+	}
+	return out
 }
 
 func toolNames(t *testing.T, c *client.Client) []string {
@@ -337,7 +405,7 @@ func seed(t *testing.T, e *env) seeded {
 	require.NoError(t, err)
 	t2, err := e.reg.AddTodo(ctx, main, th.ID, "two")
 	require.NoError(t, err)
-	return seeded{projectToken: ptok, threadID: th.ID, threadToken: ttok, todo1: t1.ID, todo2: t2.ID}
+	return seeded{projectToken: ptok, threadID: th.ID, threadToken: ttok, todo1: t1.Todo.ID, todo2: t2.Todo.ID}
 }
 
 // argsFor returns valid arguments, so an allowed call succeeds and a denied
@@ -417,14 +485,24 @@ func TestPermissionMatrix_EveryIdentityTimesEveryTool(t *testing.T) {
 			}
 			assert.Equal(t, want, toolNames(t, c))
 
-			// tools/call: allowed calls succeed, denied calls fail explicitly.
+			// tools/call: allowed calls succeed with structuredContent matching
+			// the tool's outputSchema; denied calls fail explicitly with
+			// {code: forbidden, message}.
+			schemas := outputSchemas(t, c)
 			for _, tool := range allTools {
-				out, isErr := call(t, c, tool, argsFor(tool, s, kind))
+				res := callResult(t, c, tool, argsFor(tool, s, kind))
+				out := resultText(res)
+				sc := structured(t, res)
 				if matrix[tool][kind] {
-					assert.False(t, isErr, "%s as %s should be allowed: %s", tool, kind, out)
+					assert.False(t, res.IsError, "%s as %s should be allowed: %s", tool, kind, out)
+					schema, ok := schemas[tool]
+					require.True(t, ok, "%s has an outputSchema in tools/list", tool)
+					assert.Empty(t, validateSchema(schema, sc, ""), "%s as %s: structuredContent must match outputSchema", tool, kind)
 				} else {
-					assert.True(t, isErr, "%s as %s should be denied", tool, kind)
+					assert.True(t, res.IsError, "%s as %s should be denied", tool, kind)
 					assert.Contains(t, out, "[forbidden]", "%s as %s: %s", tool, kind, out)
+					assert.Empty(t, validateSchema(errorSchema, sc, ""), "%s as %s: error structuredContent", tool, kind)
+					assert.Equal(t, "forbidden", sc["code"])
 				}
 			}
 		})

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// TokenClaims represents the payload of a Herald JWT.
+// TokenClaims represents the payload of a Litmus JWT.
 type TokenClaims struct {
 	JTI       string `json:"jti"`
 	Subject   string `json:"sub"`
@@ -29,7 +29,7 @@ func (c TokenClaims) IsExpired() bool {
 	return time.Now().Unix() > c.ExpiresAt
 }
 
-// jwtHeader is the fixed JWT header for Herald tokens (HMAC-SHA256).
+// jwtHeader is the fixed JWT header for Litmus tokens (HMAC-SHA256).
 var jwtHeader = base64url([]byte(`{"alg":"HS256","typ":"JWT"}`))
 
 // SignToken creates a signed JWT from the given claims.
@@ -88,6 +88,24 @@ func VerifyToken(tokenStr string, secret []byte) (*TokenClaims, error) {
 		return nil, fmt.Errorf("token expired")
 	}
 
+	return &claims, nil
+}
+
+// peekClaims decodes a JWT payload WITHOUT verifying it, to find out which
+// client's key to verify it with. Never trust the result on its own.
+func peekClaims(tokenStr string) (*TokenClaims, error) {
+	parts := strings.SplitN(tokenStr, ".", 3)
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("invalid token format")
+	}
+	payload, err := base64urlDecode(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("invalid payload encoding: %w", err)
+	}
+	var claims TokenClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, fmt.Errorf("invalid payload: %w", err)
+	}
 	return &claims, nil
 }
 

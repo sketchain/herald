@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/store"
 )
 
 // SQLiteAuthStore adapts store.Store to the AuthStore interface.

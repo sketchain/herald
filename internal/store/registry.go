@@ -26,6 +26,8 @@ type Project struct {
 	TokenHash   string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// UpdatedBy is the actor of the latest change (time: UpdatedAt).
+	UpdatedBy string
 }
 
 // Thread is one agent working inside a project.
@@ -39,6 +41,8 @@ type Thread struct {
 	TokenHash string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// UpdatedBy is the actor of the latest change (time: UpdatedAt).
+	UpdatedBy string
 }
 
 // Todo is one item in a thread's todo list.
@@ -133,7 +137,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e *Event) error {
 
 // --- Projects ---
 
-const projectCols = `id, name, description, goal, direction, decisions, token_hash, created_at, updated_at`
+const projectCols = `id, name, description, goal, direction, decisions, token_hash, created_at, updated_at, updated_by`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -142,7 +146,7 @@ type rowScanner interface {
 func scanProject(r rowScanner) (*Project, error) {
 	var p Project
 	var created, updated string
-	if err := r.Scan(&p.ID, &p.Name, &p.Description, &p.Goal, &p.Direction, &p.Decisions, &p.TokenHash, &created, &updated); err != nil {
+	if err := r.Scan(&p.ID, &p.Name, &p.Description, &p.Goal, &p.Direction, &p.Decisions, &p.TokenHash, &created, &updated, &p.UpdatedBy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -156,8 +160,8 @@ func scanProject(r rowScanner) (*Project, error) {
 // CreateProject inserts a project and its creation event atomically.
 func (s *SQLiteStore) CreateProject(ctx context.Context, p *Project, ev *Event) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.ID, p.Name, p.Description, p.Goal, p.Direction, p.Decisions, p.TokenHash, regTime(p.CreatedAt), regTime(p.UpdatedAt))
+		_, err := tx.ExecContext(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.Name, p.Description, p.Goal, p.Direction, p.Decisions, p.TokenHash, regTime(p.CreatedAt), regTime(p.UpdatedAt), p.UpdatedBy)
 		if isUniqueViolation(err) {
 			return ErrConflict
 		}
@@ -199,10 +203,14 @@ func (s *SQLiteStore) ListProjects(ctx context.Context) ([]Project, error) {
 }
 
 // UpdateProject persists every mutable project field and appends an event.
+// A name already used by another project yields ErrConflict.
 func (s *SQLiteStore) UpdateProject(ctx context.Context, p *Project, ev *Event) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE projects SET description = ?, goal = ?, direction = ?, decisions = ?, token_hash = ?, updated_at = ? WHERE id = ?`,
-			p.Description, p.Goal, p.Direction, p.Decisions, p.TokenHash, regTime(p.UpdatedAt), p.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE projects SET name = ?, description = ?, goal = ?, direction = ?, decisions = ?, token_hash = ?, updated_at = ?, updated_by = ? WHERE id = ?`,
+			p.Name, p.Description, p.Goal, p.Direction, p.Decisions, p.TokenHash, regTime(p.UpdatedAt), p.UpdatedBy, p.ID)
+		if isUniqueViolation(err) {
+			return ErrConflict
+		}
 		if err != nil {
 			return fmt.Errorf("updating project: %w", err)
 		}
@@ -226,13 +234,13 @@ func expectOneRow(res sql.Result) error {
 
 // --- Threads ---
 
-const threadCols = `id, project_id, name, current, status, hidden, token_hash, created_at, updated_at`
+const threadCols = `id, project_id, name, current, status, hidden, token_hash, created_at, updated_at, updated_by`
 
 func scanThread(r rowScanner) (*Thread, error) {
 	var t Thread
 	var hidden int
 	var created, updated string
-	if err := r.Scan(&t.ID, &t.ProjectID, &t.Name, &t.Current, &t.Status, &hidden, &t.TokenHash, &created, &updated); err != nil {
+	if err := r.Scan(&t.ID, &t.ProjectID, &t.Name, &t.Current, &t.Status, &hidden, &t.TokenHash, &created, &updated, &t.UpdatedBy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -247,8 +255,8 @@ func scanThread(r rowScanner) (*Thread, error) {
 // CreateThread inserts a thread and its creation event atomically.
 func (s *SQLiteStore) CreateThread(ctx context.Context, t *Thread, ev *Event) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO threads (`+threadCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.ID, t.ProjectID, t.Name, t.Current, t.Status, boolToInt(t.Hidden), t.TokenHash, regTime(t.CreatedAt), regTime(t.UpdatedAt))
+		_, err := tx.ExecContext(ctx, `INSERT INTO threads (`+threadCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.ID, t.ProjectID, t.Name, t.Current, t.Status, boolToInt(t.Hidden), t.TokenHash, regTime(t.CreatedAt), regTime(t.UpdatedAt), t.UpdatedBy)
 		if isUniqueViolation(err) {
 			return ErrConflict
 		}
@@ -305,8 +313,8 @@ func (s *SQLiteStore) ListThreads(ctx context.Context, f ThreadFilter) ([]Thread
 // UpdateThread persists every mutable thread field and appends an event.
 func (s *SQLiteStore) UpdateThread(ctx context.Context, t *Thread, ev *Event) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE threads SET name = ?, current = ?, status = ?, hidden = ?, updated_at = ? WHERE id = ?`,
-			t.Name, t.Current, t.Status, boolToInt(t.Hidden), regTime(t.UpdatedAt), t.ID)
+		res, err := tx.ExecContext(ctx, `UPDATE threads SET name = ?, current = ?, status = ?, hidden = ?, updated_at = ?, updated_by = ? WHERE id = ?`,
+			t.Name, t.Current, t.Status, boolToInt(t.Hidden), regTime(t.UpdatedAt), t.UpdatedBy, t.ID)
 		if err != nil {
 			return fmt.Errorf("updating thread: %w", err)
 		}
@@ -317,8 +325,14 @@ func (s *SQLiteStore) UpdateThread(ctx context.Context, t *Thread, ev *Event) er
 	})
 }
 
-func touchThread(ctx context.Context, tx *sql.Tx, threadID string, at time.Time) error {
-	res, err := tx.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id = ?`, regTime(at), threadID)
+// touchThread records a todo change on its thread: time and actor (taken
+// from the change event).
+func touchThread(ctx context.Context, tx *sql.Tx, threadID string, at time.Time, ev *Event) error {
+	by := ""
+	if ev != nil {
+		by = ev.Actor
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE threads SET updated_at = ?, updated_by = ? WHERE id = ?`, regTime(at), by, threadID)
 	if err != nil {
 		return fmt.Errorf("touching thread: %w", err)
 	}
@@ -357,7 +371,7 @@ func (s *SQLiteStore) CreateTodo(ctx context.Context, t *Todo, ev *Event) error 
 		if err != nil {
 			return fmt.Errorf("inserting todo: %w", err)
 		}
-		if err := touchThread(ctx, tx, t.ThreadID, t.UpdatedAt); err != nil {
+		if err := touchThread(ctx, tx, t.ThreadID, t.UpdatedAt, ev); err != nil {
 			return err
 		}
 		return insertEvent(ctx, tx, ev)
@@ -398,7 +412,7 @@ func (s *SQLiteStore) UpdateTodo(ctx context.Context, t *Todo, ev *Event) error 
 		if err := expectOneRow(res); err != nil {
 			return err
 		}
-		if err := touchThread(ctx, tx, t.ThreadID, t.UpdatedAt); err != nil {
+		if err := touchThread(ctx, tx, t.ThreadID, t.UpdatedAt, ev); err != nil {
 			return err
 		}
 		return insertEvent(ctx, tx, ev)
@@ -415,11 +429,22 @@ func (s *SQLiteStore) DeleteTodo(ctx context.Context, threadID, todoID string, a
 		if err := expectOneRow(res); err != nil {
 			return err
 		}
-		if err := touchThread(ctx, tx, threadID, at); err != nil {
+		if err := touchThread(ctx, tx, threadID, at, ev); err != nil {
 			return err
 		}
 		return insertEvent(ctx, tx, ev)
 	})
+}
+
+// ThreadTodoCount returns the done/total todo count of one thread.
+func (s *SQLiteStore) ThreadTodoCount(ctx context.Context, threadID string) (TodoCount, error) {
+	var c TodoCount
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END), 0), COUNT(*) FROM todos WHERE thread_id = ?`, threadID).
+		Scan(&c.Done, &c.Total)
+	if err != nil {
+		return c, fmt.Errorf("counting thread todos: %w", err)
+	}
+	return c, nil
 }
 
 // TodoCounts returns done/total todo counts keyed by thread ID.

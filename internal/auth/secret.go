@@ -8,34 +8,30 @@ import (
 	"path/filepath"
 )
 
-const secretFileName = "secret"
+// SecretFileName is the file in the config directory holding a client's
+// secret: secret.<client id>.
+func SecretFileName(clientID string) string {
+	return "secret." + clientID
+}
 
-// LoadOrCreateSecret reads the secret from configDir/secret, or generates and
-// persists a new 256-bit hex-encoded secret if the file is missing or empty.
-func LoadOrCreateSecret(configDir string) (string, error) {
-	path := filepath.Join(configDir, secretFileName)
+// LoadOrCreateSecret reads the client's secret from configDir/secret.<id>, or
+// generates and persists a new 256-bit hex-encoded secret if the file is
+// missing or empty.
+func LoadOrCreateSecret(configDir, clientID string) (string, error) {
+	path := filepath.Join(configDir, SecretFileName(clientID))
 
-	data, err := os.ReadFile(path) //nolint:gosec // path built from configDir + constant filename
+	data, err := os.ReadFile(path) //nolint:gosec // path built from configDir + validated client id
 	if err == nil && len(data) > 0 {
 		return string(data), nil
 	}
 
-	secret, err := generateSecret()
-	if err != nil {
-		return "", err
-	}
-
-	if err := writeSecret(configDir, path, secret); err != nil {
-		return "", err
-	}
-
-	return secret, nil
+	return RotateSecret(configDir, clientID)
 }
 
-// RotateSecret generates a new secret, replacing the existing one.
-// All existing sessions are invalidated when the secret changes.
-func RotateSecret(configDir string) (string, error) {
-	path := filepath.Join(configDir, secretFileName)
+// RotateSecret generates a new secret for the client, replacing the existing
+// one. Every token issued to that client is invalidated when the secret changes.
+func RotateSecret(configDir, clientID string) (string, error) {
+	path := filepath.Join(configDir, SecretFileName(clientID))
 
 	secret, err := generateSecret()
 	if err != nil {

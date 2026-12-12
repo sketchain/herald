@@ -218,6 +218,7 @@ func TestNewSQLiteStore_WhenLegacyHeraldSchema_DropsTaskTables(t *testing.T) {
 	require.NoError(t, err)
 	// Simulate a pre-existing legacy database.
 	_, err = s.db.Exec(`DROP TABLE schema_migrations;
+		DROP TABLE todos; DROP TABLE threads; DROP TABLE projects; DROP TABLE events;
 		CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
 		INSERT INTO schema_version (version) VALUES (3);
 		CREATE TABLE tasks (id TEXT PRIMARY KEY);
@@ -234,4 +235,36 @@ func TestNewSQLiteStore_WhenLegacyHeraldSchema_DropsTaskTables(t *testing.T) {
 		require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n))
 		assert.Zero(t, n, "legacy table %s should be dropped", table)
 	}
+}
+
+func TestMigration3_WhenUpgradingExistingData_ThenUpdatedByBackfilledFromEvents(t *testing.T) {
+	t.Parallel()
+
+	dbPath := filepath.Join(t.TempDir(), "v2.db")
+	s, err := NewSQLiteStore(dbPath)
+	require.NoError(t, err)
+	// Roll back to schema version 2 with data written before migration 3.
+	_, err = s.db.Exec(`DELETE FROM schema_migrations WHERE version = 3;
+		ALTER TABLE projects DROP COLUMN updated_by;
+		ALTER TABLE threads DROP COLUMN updated_by;
+		INSERT INTO projects (id, name, token_hash, created_at, updated_at) VALUES ('prj_1', 'p', 'h1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO threads (id, project_id, name, token_hash, created_at, updated_at) VALUES ('thr_1', 'prj_1', 't', 'h2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO events (project_id, thread_id, actor, action, created_at) VALUES
+			('prj_1', '', 'main', 'create_project', '2026-01-01T00:00:00Z'),
+			('prj_1', 'thr_1', 'project:p', 'open_thread', '2026-01-01T00:00:00Z'),
+			('prj_1', 'thr_1', 'thread:thr_1', 'set_current', '2026-01-01T00:00:01Z');`)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	s, err = NewSQLiteStore(dbPath)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	ctx := t.Context()
+	p, err := s.GetProject(ctx, "prj_1")
+	require.NoError(t, err)
+	assert.Equal(t, "main", p.UpdatedBy)
+	th, err := s.GetThread(ctx, "thr_1")
+	require.NoError(t, err)
+	assert.Equal(t, "thread:thr_1", th.UpdatedBy)
 }

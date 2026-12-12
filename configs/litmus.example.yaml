@@ -1,0 +1,73 @@
+# Litmus 配置示例 / example configuration
+# 复制到 ~/.config/litmus/litmus.yaml 后按需修改。
+#
+# 环境变量（优先级高于本文件）：
+#   LITMUS_HOST  LITMUS_PORT  LITMUS_PUBLIC_URL  LITMUS_LOG_LEVEL
+#   LITMUS_DB_PATH  LITMUS_CONFIG（额外的配置文件路径）
+#   LITMUS_CLIENT_SECRET_<ID>（各 OAuth client 的 secret，见下方 auth.clients）
+# secret 只能放在环境变量或 secret 文件里，不要写进本文件。
+
+server:
+  # 默认只监听本机，由反向代理（Caddy / nginx / Traefik）对外暴露并终止 TLS。
+  # 监听非回环地址（如 0.0.0.0）是允许的，启动时会打一条 warn 日志。
+  # Docker 镜像通过环境变量 LITMUS_HOST=0.0.0.0 在容器内监听所有地址，
+  # 端口映射请绑到宿主机的 127.0.0.1（127.0.0.1:8420:8420）。
+  host: "127.0.0.1"
+  port: 8420
+  # 对外可见的地址。可以带路径前缀（部署在共享域名的子路径下）：
+  #   https://mcp.icmp.day/status  → MCP 端点为 https://mcp.icmp.day/status/mcp
+  # /mcp、OAuth 各端点、.well-known 元数据都会自动带上该前缀。
+  public_url: "https://mcp.icmp.day/status"
+  # 日志级别：debug, info, warn, error
+  log_level: "info"
+  # 可选：额外写一份 JSON 日志文件
+  # log_file: "~/.config/litmus/litmus.log"
+  # 受信任的反向代理（IP 或 CIDR）。只有直接连进来的地址落在这里面时，才读取
+  # X-Forwarded-For 来确定客户端 IP（用于 /authorize、/token 的按 IP 限流）：
+  # 从右往左跳过受信任的地址，第一个不受信任的就是客户端。其他来源的请求
+  # 一律按它自己的地址计数，伪造的 X-Forwarded-For 会被忽略。
+  # 反代和 Litmus 在同一台机器上直接运行时用默认值即可；Docker 部署见
+  # docker-compose.yml（容器看到的对端是 Docker 网络的网关地址）。
+  # 环境变量 LITMUS_TRUSTED_PROXIES（逗号分隔）会替换整个列表。
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
+
+auth:
+  # OAuth 2.1 + PKCE 的客户端，都以「主线程」身份接入，每个 client 各有一份 secret。
+  # 变更历史里记为 main:<name>（如 main:claude.ai、main:iOS）。
+  # name 为 "iOS" 的 client 视为仓库所有者本人在手机上操作：它做的修改会在给
+  # Claude 看的输出里标注「✏️ 用户在 iOS 上手动修改过」。
+  #
+  # secret 不写在这里，按优先级：
+  #   1. 环境变量 LITMUS_CLIENT_SECRET_<ID>（client id 转大写，非字母数字换成 _）
+  #        litmus-claude-ai → LITMUS_CLIENT_SECRET_LITMUS_CLAUDE_AI
+  #        litmus-ios       → LITMUS_CLIENT_SECRET_LITMUS_IOS
+  #   2. 配置目录下的 secret.<client id> 文件（首次启动自动生成）
+  # 轮换：litmus rotate-secret --client <id>（不带 --client 则轮换全部）
+  clients:
+    - id: "litmus-claude-ai"
+      name: "claude.ai"
+      # 回调地址精确匹配
+      redirect_uris:
+        - "https://claude.ai/oauth/callback"
+        - "https://claude.ai/api/oauth/callback"
+        - "https://claude.ai/api/mcp/auth_callback"
+    - id: "litmus-ios"
+      name: "iOS"
+      redirect_uris:
+        - "litmus://oauth/callback"
+  access_token_ttl: 1h
+  refresh_token_ttl: 720h
+
+database:
+  path: "~/.config/litmus/litmus.db"
+
+rate_limit:
+  # 每个 Bearer token 的限流（主线程 / 项目 token / 线程 token 各自独立计数）
+  requests_per_minute: 300
+  burst: 200
+  # 每个客户端 IP 在 OAuth 端点（/authorize、/token）上的限流，防暴力尝试。
+  # 客户端 IP 的判定见 server.trusted_proxies。设为 0 关闭。
+  oauth_requests_per_minute: 10
+  oauth_burst: 5
