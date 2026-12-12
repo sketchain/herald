@@ -3,7 +3,7 @@ package mcp
 import (
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/btouchard/herald/internal/registry"
+	"github.com/sketchain/litmus/internal/registry"
 )
 
 // Deps holds shared dependencies injected into MCP handlers.
@@ -32,7 +32,7 @@ Threads: keep your status current. Call set_current / set_status / add_todo / up
 // The tool list each caller sees is filtered by its identity.
 func NewServer(deps *Deps) *server.MCPServer {
 	s := server.NewMCPServer(
-		"Herald",
+		"Litmus",
 		deps.Version,
 		server.WithToolCapabilities(true),
 		server.WithLogging(),

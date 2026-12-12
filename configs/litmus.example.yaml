@@ -1,0 +1,44 @@
+# Litmus 配置示例 / example configuration
+# 复制到 ~/.config/litmus/litmus.yaml 后按需修改。
+#
+# 环境变量（优先级高于本文件）：
+#   LITMUS_HOST  LITMUS_PORT  LITMUS_PUBLIC_URL  LITMUS_LOG_LEVEL
+#   LITMUS_DB_PATH  LITMUS_CLIENT_SECRET  LITMUS_CONFIG（额外的配置文件路径）
+# secret 只能放在环境变量或 secret 文件里，不要写进本文件。
+
+server:
+  # 默认只监听本机，由反向代理（Caddy / nginx / Traefik）对外暴露并终止 TLS。
+  # 监听非回环地址（如 0.0.0.0）是允许的，启动时会打一条 warn 日志。
+  # Docker 镜像通过环境变量 LITMUS_HOST=0.0.0.0 在容器内监听所有地址，
+  # 端口映射请绑到宿主机的 127.0.0.1（127.0.0.1:8420:8420）。
+  host: "127.0.0.1"
+  port: 8420
+  # 对外可见的地址。可以带路径前缀（部署在共享域名的子路径下）：
+  #   https://mcp.icmp.day/status  → MCP 端点为 https://mcp.icmp.day/status/mcp
+  # /mcp、OAuth 各端点、.well-known 元数据都会自动带上该前缀。
+  public_url: "https://mcp.icmp.day/status"
+  # 日志级别：debug, info, warn, error
+  log_level: "info"
+  # 可选：额外写一份 JSON 日志文件
+  # log_file: "~/.config/litmus/litmus.log"
+
+auth:
+  # OAuth 2.1 + PKCE，供 claude.ai Custom Connector（主线程）使用
+  client_id: "litmus-claude-ai"
+  # client secret 首次启动自动生成并保存在配置目录下的 secret 文件，
+  # 也可以用环境变量 LITMUS_CLIENT_SECRET 覆盖。
+  access_token_ttl: 1h
+  refresh_token_ttl: 720h
+  # 允许的回调地址（精确匹配）
+  redirect_uris:
+    - "https://claude.ai/oauth/callback"
+    - "https://claude.ai/api/oauth/callback"
+    - "https://claude.ai/api/mcp/auth_callback"
+
+database:
+  path: "~/.config/litmus/litmus.db"
+
+rate_limit:
+  # 每个 Bearer token 的限流（主线程 / 项目 token / 线程 token 各自独立计数）
+  requests_per_minute: 300
+  burst: 200

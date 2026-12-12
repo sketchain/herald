@@ -6,25 +6,32 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/btouchard/herald/internal/auth"
-	"github.com/btouchard/herald/internal/config"
-	heraldmcp "github.com/btouchard/herald/internal/mcp"
-	"github.com/btouchard/herald/internal/registry"
-	"github.com/btouchard/herald/internal/router"
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/auth"
+	"github.com/sketchain/litmus/internal/config"
+	litmusmcp "github.com/sketchain/litmus/internal/mcp"
+	"github.com/sketchain/litmus/internal/registry"
+	"github.com/sketchain/litmus/internal/router"
+	"github.com/sketchain/litmus/internal/store"
 )
 
-var version = "dev"
+// Build information, injected with -ldflags "-X main.version=... -X main.commit=... -X main.buildTime=...".
+var (
+	version   = "dev"
+	commit    = "unknown"
+	buildTime = "unknown"
+)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -36,7 +43,7 @@ func main() {
 	case "serve":
 		cmdServe(os.Args[2:])
 	case "version":
-		fmt.Printf("herald %s\n", version)
+		fmt.Printf("litmus %s (commit %s, built %s)\n", version, commit, buildTime)
 	case "check":
 		cmdCheck(os.Args[2:])
 	case "health":
@@ -51,9 +58,9 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stderr, "Usage: herald <command> [flags]\n\n")
+	fmt.Fprintf(os.Stderr, "Usage: litmus <command> [flags]\n\n")
 	fmt.Fprintf(os.Stderr, "Commands:\n")
-	fmt.Fprintf(os.Stderr, "  serve           Start the Herald server\n")
+	fmt.Fprintf(os.Stderr, "  serve           Start the Litmus server\n")
 	fmt.Fprintf(os.Stderr, "  check           Validate configuration\n")
 	fmt.Fprintf(os.Stderr, "  health          Check if the server is running\n")
 	fmt.Fprintf(os.Stderr, "  rotate-secret   Generate a new client secret (invalidates sessions)\n")
@@ -104,7 +111,7 @@ func cmdCheck(args []string) {
 
 func cmdHealth(args []string) {
 	fs := flag.NewFlagSet("health", flag.ExitOnError)
-	port := fs.Int("port", 8420, "server port")
+	port := fs.Int("port", defaultHealthPort(), "server port (default: $LITMUS_PORT or 8420)")
 	_ = fs.Parse(args) // ExitOnError handles errors
 
 	url := fmt.Sprintf("http://127.0.0.1:%d/health", *port)
@@ -124,6 +131,16 @@ func cmdHealth(args []string) {
 	fmt.Println("healthy")
 }
 
+// defaultHealthPort is $LITMUS_PORT when set (as in the container image), else 8420.
+func defaultHealthPort() int {
+	if v := os.Getenv(config.EnvPort); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			return p
+		}
+	}
+	return 8420
+}
+
 func cmdRotateSecret(args []string) {
 	fs := flag.NewFlagSet("rotate-secret", flag.ExitOnError)
 	configPath := fs.String("config", "", "path to config file")
@@ -136,11 +153,11 @@ func cmdRotateSecret(args []string) {
 		os.Exit(1)
 	}
 	_ = secret // don't print the secret itself
-	fmt.Println("Secret rotated. Restart Herald to apply. All existing sessions will be invalidated.")
+	fmt.Println("Secret rotated. Restart Litmus to apply. All existing sessions will be invalidated.")
 }
 
 // ensureClientSecret loads the client secret into cfg.Auth.ClientSecret.
-// Priority: env var HERALD_CLIENT_SECRET > config file value > auto-generated file.
+// Priority: env var LITMUS_CLIENT_SECRET > config file value > auto-generated file.
 func ensureClientSecret(cfg *config.Config, configPath string) error {
 	// If the config already has a non-empty secret (from YAML with env var
 	// substitution), keep it.
@@ -161,10 +178,10 @@ func ensureClientSecret(cfg *config.Config, configPath string) error {
 
 // printBanner displays a formatted startup summary with server info and OAuth credentials.
 func printBanner(cfg *config.Config) {
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
+	addr := listenAddr(cfg)
 
 	fmt.Fprintf(os.Stderr, "\n")
-	fmt.Fprintf(os.Stderr, "  Herald %s - powered by Benjamin Touchard - https://kolapsis.com\n", version)
+	fmt.Fprintf(os.Stderr, "  Litmus %s · multi-agent status registry\n", version)
 	fmt.Fprintf(os.Stderr, "\n")
 	fmt.Fprintf(os.Stderr, "  Server:          %s\n", addr)
 	if cfg.Server.PublicURL != "" {
@@ -184,17 +201,21 @@ func mcpURL(cfg *config.Config) string {
 	if cfg.Server.PublicURL != "" {
 		return strings.TrimRight(cfg.Server.PublicURL, "/") + "/mcp"
 	}
-	return fmt.Sprintf("http://%s:%d/mcp", cfg.Server.Host, cfg.Server.Port)
+	return "http://" + listenAddr(cfg) + "/mcp"
+}
+
+func listenAddr(cfg *config.Config) string {
+	return net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
 }
 
 // configDirFrom returns the config directory. If a config file path is given,
-// its parent directory is used; otherwise falls back to ~/.config/herald.
+// its parent directory is used; otherwise falls back to ~/.config/litmus.
 func configDirFrom(configPath string) string {
 	if configPath != "" {
 		return filepath.Dir(configPath)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".config", "herald")
+		return filepath.Join(home, ".config", "litmus")
 	}
 	return "."
 }
@@ -256,7 +277,7 @@ func run(ctx context.Context, cfg *config.Config) error {
 	go oauth.StartCleanupLoop(ctx.Done())
 
 	// --- MCP Server ---
-	mcpServer := heraldmcp.NewServer(&heraldmcp.Deps{
+	mcpServer := litmusmcp.NewServer(&litmusmcp.Deps{
 		Registry: reg,
 		MCPURL:   mcpURL(cfg),
 		Version:  version,
@@ -277,7 +298,11 @@ func run(ctx context.Context, cfg *config.Config) error {
 	}
 
 	// --- HTTP Server (local) ---
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
+	addr := listenAddr(cfg)
+	if !config.IsLoopback(cfg.Server.Host) {
+		slog.Warn("listening on a non-loopback address; expose Litmus only through a TLS reverse proxy (in Docker, publish the port on the host's 127.0.0.1)",
+			"host", cfg.Server.Host)
+	}
 	srv := &http.Server{
 		Addr:         addr,
 		Handler:      handler,
@@ -298,7 +323,7 @@ func run(ctx context.Context, cfg *config.Config) error {
 
 	// Print banner after all servers are started
 	printBanner(cfg)
-	slog.Info("herald is ready", "local", addr)
+	slog.Info("litmus is ready", "local", addr)
 
 	select {
 	case err := <-errCh:

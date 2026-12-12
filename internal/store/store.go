@@ -4,7 +4,7 @@ import (
 	"time"
 )
 
-// Store is the persistence interface for Herald.
+// Store is the persistence interface for Litmus.
 // Defined at the consumer side per Go conventions.
 type Store interface {
 	// OAuth tokens

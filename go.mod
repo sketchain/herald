@@ -1,4 +1,4 @@
-module github.com/btouchard/herald
+module github.com/sketchain/litmus
 
 go 1.26.2
 

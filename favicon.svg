@@ -2,9 +2,8 @@
 <g transform="rotate(-3 256 256)">
 <rect x="18" y="18" width="476" height="476" rx="95" fill="#c8ff00"/>
 <g fill="#0a0a0f">
-  <rect x="142" y="120" width="56" height="272" rx="8"/>
-  <rect x="314" y="120" width="56" height="272" rx="8"/>
-  <path d="M190 232 L322 220 L322 272 L190 284 Z"/>
+  <rect x="166" y="120" width="60" height="272" rx="8"/>
+  <rect x="166" y="332" width="190" height="60" rx="8"/>
 </g>
 </g>
 </svg>

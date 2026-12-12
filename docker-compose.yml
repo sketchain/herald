@@ -1,14 +1,27 @@
+# Litmus — docker compose example.
+#
+#   mkdir -p config data
+#   cp configs/litmus.example.yaml config/litmus.yaml   # then edit public_url
+#   docker compose up -d
+#
+# The port is published on the host's loopback only: put a TLS reverse proxy
+# (Caddy / nginx / Traefik) in front of 127.0.0.1:8420.
 services:
-  herald:
-    build: .
+  litmus:
+    image: sketchill/litmus:latest
+    # To build from source instead: comment out `image` and uncomment `build`.
+    # build: .
     ports:
-      - "8420:8420"
+      - "127.0.0.1:8420:8420"
     volumes:
-      - herald-data:/data
-      - ./configs/herald.example.yaml:/config/herald.yaml:ro
+      # Config directory: litmus.yaml + auto-generated OAuth client secret (must be writable).
+      - ./config:/config
+      # Data directory: SQLite database.
+      - ./data:/data
     environment:
-      - HERALD_CLIENT_SECRET=${HERALD_CLIENT_SECRET:-}
+      # Listening on 0.0.0.0 inside the container is set by the image (LITMUS_HOST).
+      # Optional overrides:
+      # - LITMUS_PUBLIC_URL=https://mcp.example.com/status
+      # - LITMUS_CLIENT_SECRET=${LITMUS_CLIENT_SECRET}
+      - LITMUS_LOG_LEVEL=info
     restart: unless-stopped
-
-volumes:
-  herald-data:

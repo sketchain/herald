@@ -1,6 +1,6 @@
-# Herald · 多 agent 工作状态登记服务
+# Litmus · 多 agent 工作状态登记服务
 
-> 本仓库 fork 自 [btouchard/herald](https://github.com/btouchard/herald)，已改造为新用途；新名字未定，代码中的 `herald` 命名与 Go module 路径暂未修改。
+> 最早 fork 自 [btouchard/herald](https://github.com/btouchard/herald)，原来「从 Chat 远程执行 Claude Code」的功能已全部删除，现已改名为 Litmus（Go module `github.com/sketchain/litmus`）。
 
 ## 是什么
 
@@ -89,18 +89,38 @@
 
 ## 配置与部署
 
-### 构建
+### 获取
+
+- **二进制**：[GitHub Releases](https://github.com/sketchain/litmus/releases)（linux / darwin × amd64 / arm64）。
+- **Docker 镜像**：[`sketchill/litmus`](https://hub.docker.com/r/sketchill/litmus)（linux/amd64 + linux/arm64，tag 为版本号和 `latest`）。
+- **从源码构建**：
 
 ```bash
-make build        # CGO_ENABLED=0 go build → bin/herald
+make build        # CGO_ENABLED=0 go build → bin/litmus
 make test         # go test ./... -race -count=1
-make lint         # golangci-lint run
-./install.sh      # 可选：安装本地构建的 bin/herald，并生成配置
+make lint         # golangci-lint run（需用 Go ≥ 1.26 构建的 golangci-lint v2）
+make docker       # 本地构建镜像 litmus:dev
+./install.sh      # 可选：安装本地构建的 bin/litmus，并生成配置
 ```
 
 ### 配置
 
-配置文件按顺序加载：`/etc/herald/herald.yaml` < `~/.config/herald/herald.yaml` < `./herald.yaml` < `$HERALD_CONFIG`，也可 `herald serve --config <path>`。完整示例见 [`configs/herald.example.yaml`](configs/herald.example.yaml)。
+配置文件按顺序加载：`/etc/litmus/litmus.yaml` < `~/.config/litmus/litmus.yaml` < `./litmus.yaml` < `$LITMUS_CONFIG`，也可 `litmus serve --config <path>`。完整示例见 [`configs/litmus.example.yaml`](configs/litmus.example.yaml)。
+
+环境变量优先级高于配置文件：
+
+| 环境变量 | 对应配置 |
+|---|---|
+| `LITMUS_HOST` | `server.host`（默认 `127.0.0.1`） |
+| `LITMUS_PORT` | `server.port`（默认 `8420`；`litmus health` 也读它） |
+| `LITMUS_PUBLIC_URL` | `server.public_url` |
+| `LITMUS_LOG_LEVEL` | `server.log_level` |
+| `LITMUS_DB_PATH` | `database.path`（默认 `~/.config/litmus/litmus.db`） |
+| `LITMUS_CLIENT_SECRET` | OAuth client secret（不设则使用配置目录下自动生成的 `secret` 文件） |
+
+secret 只能放在环境变量或 secret 文件里，不要写进 YAML。
+
+`server.host` 默认只监听本机。监听非回环地址（如 `0.0.0.0`）是允许的，启动时会打一条 warn 日志——请确保外部只能经由 TLS 反向代理访问。
 
 子路径部署的最小配置（例：`https://mcp.icmp.day/status/`）：
 
@@ -110,10 +130,10 @@ server:
   port: 8420
   public_url: "https://mcp.icmp.day/status"   # 带路径前缀，结尾不要 /
 auth:
-  client_id: "herald-claude-chat"
-  # client secret 首次启动自动生成（或用 HERALD_CLIENT_SECRET 指定）
+  client_id: "litmus-claude-ai"
+  # client secret 首次启动自动生成（或用 LITMUS_CLIENT_SECRET 指定）
 database:
-  path: "~/.config/herald/herald.db"
+  path: "~/.config/litmus/litmus.db"
 ```
 
 `public_url` 带路径时，以下地址都会带上前缀：
@@ -163,13 +183,56 @@ location ~ ^/\.well-known/(oauth-protected-resource|oauth-authorization-server|o
 ### 运行
 
 ```bash
-herald serve --config ~/.config/herald/herald.yaml
-herald check          # 校验配置
-herald health         # 本机健康检查（GET /health）
-herald rotate-secret  # 轮换 OAuth client secret（需重启，claude.ai 需重新连接）
+litmus serve --config ~/.config/litmus/litmus.yaml
+litmus check          # 校验配置
+litmus health         # 本机健康检查（GET /health）
+litmus rotate-secret  # 轮换 OAuth client secret（需重启，claude.ai 需重新连接）
+litmus version        # 版本号、commit、构建时间
 ```
 
-推荐以 systemd 用户服务直接运行二进制。Dockerfile / docker-compose 保持可构建，但当前服务强制只监听 `127.0.0.1`，容器内的端口映射无法访问，Docker 部署需另行处理（见下方已知问题）。
+裸机部署推荐以 systemd 用户服务直接运行二进制（默认监听 `127.0.0.1`）。
+
+### Docker
+
+镜像内通过环境变量 `LITMUS_HOST=0.0.0.0` 在容器内监听所有地址（否则端口映射进不来），数据库默认在 `/data/litmus.db`，配置目录为 `/config`（`litmus.yaml` 可选，OAuth client secret 自动生成在这里，所以要可写）。
+
+**端口映射请绑到宿主机的 `127.0.0.1`**，再由宿主机上的反向代理对外暴露并终止 TLS：
+
+```yaml
+# docker-compose.yml
+services:
+  litmus:
+    image: sketchill/litmus:latest
+    ports:
+      - "127.0.0.1:8420:8420"
+    volumes:
+      - ./config:/config     # litmus.yaml + 自动生成的 secret（需可写）
+      - ./data:/data         # SQLite 数据库
+    environment:
+      - LITMUS_LOG_LEVEL=info
+      # - LITMUS_PUBLIC_URL=https://mcp.icmp.day/status
+    restart: unless-stopped
+```
+
+```bash
+mkdir -p config data
+cp configs/litmus.example.yaml config/litmus.yaml   # 改 public_url
+docker compose up -d
+curl http://127.0.0.1:8420/health                   # {"status":"ok"}
+docker compose logs litmus                          # 启动横幅里有 Client ID / Client Secret
+```
+
+镜像自带 `HEALTHCHECK`（容器内执行 `litmus health`）。容器以 root 运行（`scratch` 镜像，无 shell），宿主机的 `./config`、`./data` 目录由容器写入。
+
+### 发版
+
+`VERSION` 文件存 `主版本.次版本`（当前 `0.1`）。每次 push 到 `main`，[`release.yml`](.github/workflows/release.yml) 会：
+
+1. 在已有 `v0.1.*` tag 的基础上把补丁号 +1（第一次是 `v0.1.0`），打 tag；
+2. 用 goreleaser 建 GitHub Release（linux / darwin × amd64 / arm64 二进制，版本号注入 `litmus version`）；
+3. 构建 linux/amd64 + linux/arm64 多架构镜像，推到 Docker Hub `sketchill/litmus`，tag 为版本号（如 `0.1.0`）和 `latest`。
+
+要升主/次版本，改 `VERSION` 即可（如 `0.2` → 下次发 `v0.2.0`）。Docker Hub 凭据来自仓库 secrets `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`。
 
 ## 在 claude.ai 添加 Custom Connector（主线程）
 
@@ -177,7 +240,7 @@ herald rotate-secret  # 轮换 OAuth client secret（需重启，claude.ai 需�
 2. claude.ai → Settings → Connectors → **Add custom connector**：
    - Name：随意（例如「工作状态」）
    - URL：`https://mcp.icmp.day/status/mcp`
-   - 展开 **Advanced settings**，填 OAuth Client ID（默认 `herald-claude-chat`）和 OAuth Client Secret。
+   - 展开 **Advanced settings**，填 OAuth Client ID（默认 `litmus-claude-ai`）和 OAuth Client Secret。
 3. 点 Connect，完成 OAuth 授权（服务端自动批准，安全性依赖 client secret + PKCE）。
 4. 在对话里启用该 connector，例如：「用 project_overview 看一下所有项目」「新建项目 foo 并把项目 token 给我」。
 
@@ -218,7 +281,6 @@ claude mcp add --transport http status https://mcp.icmp.day/status/mcp \
 ## 已知限制
 
 - `/authorize` 自动批准（没有登录页），安全性依赖 client secret 与 PKCE；请妥善保管 client secret。
-- 服务强制只监听 `127.0.0.1`，Docker 部署（容器端口映射）目前不可用。
 - 线程 token 无法单独轮换（丢失时隐藏旧线程、重新 open_thread）。
 
 ## 许可证

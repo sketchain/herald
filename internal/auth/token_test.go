@@ -20,7 +20,7 @@ func TestSignAndVerify_RoundTrip(t *testing.T) {
 		TokenType: "access",
 		IssuedAt:  time.Now().Unix(),
 		ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		Issuer:    "https://herald.test",
+		Issuer:    "https://litmus.test",
 	}
 
 	token, err := SignToken(claims, testSecret)
@@ -33,7 +33,7 @@ func TestSignAndVerify_RoundTrip(t *testing.T) {
 	assert.Equal(t, "client-1", verified.ClientID)
 	assert.Equal(t, "tasks:write", verified.Scope)
 	assert.Equal(t, "access", verified.TokenType)
-	assert.Equal(t, "https://herald.test", verified.Issuer)
+	assert.Equal(t, "https://litmus.test", verified.Issuer)
 }
 
 func TestVerifyToken_RejectsExpired(t *testing.T) {

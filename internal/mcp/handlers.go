@@ -9,8 +9,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/btouchard/herald/internal/registry"
-	"github.com/btouchard/herald/internal/store"
+	"github.com/sketchain/litmus/internal/registry"
+	"github.com/sketchain/litmus/internal/store"
 )
 
 func errorsAsRegistry(err error) (*registry.Error, bool) {

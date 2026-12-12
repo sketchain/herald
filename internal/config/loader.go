@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -14,16 +16,16 @@ import (
 // searchPaths returns the ordered list of config file locations to try.
 func searchPaths() []string {
 	paths := []string{
-		"/etc/herald/herald.yaml",
+		"/etc/litmus/litmus.yaml",
 	}
 
 	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".config", "herald", "herald.yaml"))
+		paths = append(paths, filepath.Join(home, ".config", "litmus", "litmus.yaml"))
 	}
 
-	paths = append(paths, "herald.yaml")
+	paths = append(paths, "litmus.yaml")
 
-	if envPath := os.Getenv("HERALD_CONFIG"); envPath != "" {
+	if envPath := os.Getenv("LITMUS_CONFIG"); envPath != "" {
 		paths = append(paths, envPath)
 	}
 
@@ -32,7 +34,8 @@ func searchPaths() []string {
 
 // Load reads configuration from YAML files and environment variables.
 // Files are loaded in order (each overrides the previous):
-// /etc/herald/herald.yaml < ~/.config/herald/herald.yaml < ./herald.yaml < $HERALD_CONFIG
+// /etc/litmus/litmus.yaml < ~/.config/litmus/litmus.yaml < ./litmus.yaml < $LITMUS_CONFIG
+// LITMUS_* environment variables (see applyEnv) override every file.
 func Load() (*Config, error) {
 	cfg := Defaults()
 
@@ -40,6 +43,10 @@ func Load() (*Config, error) {
 		if err := loadFile(cfg, path); err != nil {
 			return nil, fmt.Errorf("loading config %s: %w", path, err)
 		}
+	}
+
+	if err := applyEnv(cfg); err != nil {
+		return nil, err
 	}
 
 	if err := validate(cfg); err != nil {
@@ -57,11 +64,58 @@ func LoadFromFile(path string) (*Config, error) {
 		return nil, fmt.Errorf("loading config %s: %w", path, err)
 	}
 
+	if err := applyEnv(cfg); err != nil {
+		return nil, err
+	}
+
 	if err := validate(cfg); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 
 	return cfg, nil
+}
+
+// Environment variables that override the corresponding config fields.
+const (
+	EnvHost         = "LITMUS_HOST"
+	EnvPort         = "LITMUS_PORT"
+	EnvPublicURL    = "LITMUS_PUBLIC_URL"
+	EnvLogLevel     = "LITMUS_LOG_LEVEL"
+	EnvDatabasePath = "LITMUS_DB_PATH"
+	EnvClientSecret = "LITMUS_CLIENT_SECRET"
+)
+
+// applyEnv overrides config fields with non-empty LITMUS_* environment variables.
+func applyEnv(cfg *Config) error {
+	str := map[string]*string{
+		EnvHost:         &cfg.Server.Host,
+		EnvPublicURL:    &cfg.Server.PublicURL,
+		EnvLogLevel:     &cfg.Server.LogLevel,
+		EnvDatabasePath: &cfg.Database.Path,
+		EnvClientSecret: &cfg.Auth.ClientSecret,
+	}
+	for name, dst := range str {
+		if v := os.Getenv(name); v != "" {
+			*dst = v
+		}
+	}
+	if v := os.Getenv(EnvPort); v != "" {
+		port, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("%s must be a number, got %q", EnvPort, v)
+		}
+		cfg.Server.Port = port
+	}
+	return nil
+}
+
+// IsLoopback reports whether host only accepts local connections.
+func IsLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func loadFile(cfg *Config, path string) error {
@@ -101,8 +155,8 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("server.port must be between 1 and 65535, got %d", cfg.Server.Port)
 	}
 
-	if cfg.Server.Host == "0.0.0.0" {
-		return fmt.Errorf("server.host must not be 0.0.0.0 — Herald must listen on localhost only (use Traefik for external access)")
+	if strings.TrimSpace(cfg.Server.Host) == "" {
+		return fmt.Errorf("server.host must not be empty")
 	}
 
 	if cfg.Server.PublicURL != "" {

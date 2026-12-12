@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed the project from Herald to **Litmus**, without backward compatibility: Go module `github.com/sketchain/litmus`, binary and command `litmus` (`cmd/litmus`), environment variable prefix `LITMUS_`, default config `~/.config/litmus/litmus.yaml` (search path `/etc/litmus/litmus.yaml` < `~/.config/litmus/litmus.yaml` < `./litmus.yaml` < `$LITMUS_CONFIG`), example `configs/litmus.example.yaml`, default database `litmus.db`, default OAuth client ID `litmus-claude-ai`
+- `server.host` may now be a non-loopback address (e.g. `0.0.0.0`); the default stays `127.0.0.1` and a warning is logged when listening on a non-loopback address
+- Docker image listens on `0.0.0.0` inside the container (`LITMUS_HOST`), stores the database in `/data` and the config / client secret in `/config`; the compose example publishes `127.0.0.1:8420:8420` and mounts both directories
+- CI runs on pushes and pull requests to `dev` and `main`; golangci-lint bumped to v2.16.0 (built with Go 1.26)
+- Releases: every push to `main` bumps the patch number on top of `VERSION` (`0.1` → `v0.1.0`, `v0.1.1`, …), tags, publishes a GitHub Release with goreleaser and pushes multi-arch (`linux/amd64`, `linux/arm64`) images `sketchill/litmus:<version>` and `:latest`, all in one workflow (replaces the tag-triggered release workflow)
+
 ### Added
+
+- Environment overrides `LITMUS_HOST`, `LITMUS_PORT`, `LITMUS_PUBLIC_URL`, `LITMUS_LOG_LEVEL`, `LITMUS_DB_PATH`, `LITMUS_CLIENT_SECRET` (previously `HERALD_CLIENT_SECRET` was documented but only worked through `${…}` substitution in YAML)
+- `litmus version` prints the injected version, commit and build time
 
 - Multi-agent status registry: projects (goal / direction / decisions), threads (current, status, hidden), ordered todos and an append-only event log (SQLite migration 2)
 - Three identities on `/mcp`, selected by Bearer token: main thread (OAuth), project token (`pt_…`, `open_thread` only), thread token (`tt_…`, own thread only); tokens are 32-byte random values stored as SHA-256 hashes and shown once
@@ -30,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote download / ngrok / project steps from `install.sh` (local install only)
 - MkDocs site, French README and MCP registry manifest describing the legacy product
 - Unused `database.retention_days` option
+
+<!-- Versions below are upstream btouchard/herald releases, kept for history. -->
 
 ## [0.1.1] — 2026-02-14
 

@@ -7,7 +7,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/btouchard/herald/internal/registry"
+	"github.com/sketchain/litmus/internal/registry"
 )
 
 // toolRoles is the permission matrix: which identity kinds may call each tool.

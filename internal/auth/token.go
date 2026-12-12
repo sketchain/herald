@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// TokenClaims represents the payload of a Herald JWT.
+// TokenClaims represents the payload of a Litmus JWT.
 type TokenClaims struct {
 	JTI       string `json:"jti"`
 	Subject   string `json:"sub"`
@@ -29,7 +29,7 @@ func (c TokenClaims) IsExpired() bool {
 	return time.Now().Unix() > c.ExpiresAt
 }
 
-// jwtHeader is the fixed JWT header for Herald tokens (HMAC-SHA256).
+// jwtHeader is the fixed JWT header for Litmus tokens (HMAC-SHA256).
 var jwtHeader = base64url([]byte(`{"alg":"HS256","typ":"JWT"}`))
 
 // SignToken creates a signed JWT from the given claims.

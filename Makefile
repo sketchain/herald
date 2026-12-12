@@ -1,15 +1,15 @@
-.PHONY: build test test-cover lint dev clean install release vet
+.PHONY: build test test-cover lint dev clean install release vet docker run
 
 # Variables
-BINARY_NAME=herald
-VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+BINARY_NAME=litmus
+VERSION=$(shell git describe --tags --always --dirty 2>/dev/null | sed "s/^v//" || echo "dev")
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 LDFLAGS=-ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)"
 
 # Build
 build:
-	CGO_ENABLED=0 go build $(LDFLAGS) -o bin/$(BINARY_NAME) ./cmd/herald
+	CGO_ENABLED=0 go build $(LDFLAGS) -o bin/$(BINARY_NAME) ./cmd/litmus
 
 # Test
 test:
@@ -48,3 +48,7 @@ clean:
 release:
 	@which goreleaser > /dev/null 2>&1 || (echo "Install: https://goreleaser.com/install/" && exit 1)
 	goreleaser release --snapshot --clean
+
+# Docker (local, single-arch)
+docker:
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_TIME=$(BUILD_TIME) -t litmus:dev .
