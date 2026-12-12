@@ -41,8 +41,6 @@ func Load() (*Config, error) {
 		}
 	}
 
-	applyEnvOverrides(cfg)
-
 	if err := validate(cfg); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
@@ -58,21 +56,11 @@ func LoadFromFile(path string) (*Config, error) {
 		return nil, fmt.Errorf("loading config %s: %w", path, err)
 	}
 
-	applyEnvOverrides(cfg)
-
 	if err := validate(cfg); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 
 	return cfg, nil
-}
-
-// applyEnvOverrides applies environment variable overrides to the configuration.
-// Environment variables have higher priority than YAML config values.
-func applyEnvOverrides(cfg *Config) {
-	if token := os.Getenv("HERALD_NGROK_AUTHTOKEN"); token != "" {
-		cfg.Tunnel.AuthToken = token
-	}
 }
 
 func loadFile(cfg *Config, path string) error {
@@ -116,12 +104,7 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("server.host must not be 0.0.0.0 — Herald must listen on localhost only (use Traefik for external access)")
 	}
 
-	if cfg.Execution.MaxConcurrent < 1 {
-		return fmt.Errorf("execution.max_concurrent must be at least 1")
-	}
-
 	cfg.Database.Path = ExpandHome(cfg.Database.Path)
-	cfg.Execution.WorkDir = ExpandHome(cfg.Execution.WorkDir)
 
 	return nil
 }

@@ -4,14 +4,10 @@ import "time"
 
 // Config is the root configuration for Herald.
 type Config struct {
-	Server        ServerConfig        `yaml:"server"`
-	Auth          AuthConfig          `yaml:"auth"`
-	Database      DatabaseConfig      `yaml:"database"`
-	Execution     ExecutionConfig     `yaml:"execution"`
-	Notifications NotificationsConfig `yaml:"notifications"`
-	Projects      map[string]Project  `yaml:"projects"`
-	RateLimit     RateLimitConfig     `yaml:"rate_limit"`
-	Tunnel        TunnelConfig        `yaml:"tunnel"`
+	Server    ServerConfig    `yaml:"server"`
+	Auth      AuthConfig      `yaml:"auth"`
+	Database  DatabaseConfig  `yaml:"database"`
+	RateLimit RateLimitConfig `yaml:"rate_limit"`
 }
 
 type ServerConfig struct {
@@ -35,52 +31,9 @@ type DatabaseConfig struct {
 	RetentionDays int    `yaml:"retention_days"`
 }
 
-type ExecutionConfig struct {
-	// Executor selects the CLI backend. Defaults to "claude-code".
-	Executor       string            `yaml:"executor"`
-	ClaudePath     string            `yaml:"claude_path"`
-	Model          string            `yaml:"model"`
-	DefaultTimeout time.Duration     `yaml:"default_timeout"`
-	MaxTimeout     time.Duration     `yaml:"max_timeout"`
-	WorkDir        string            `yaml:"work_dir"`
-	MaxConcurrent  int               `yaml:"max_concurrent"`
-	MaxPromptSize  int               `yaml:"max_prompt_size"`
-	MaxOutputSize  int               `yaml:"max_output_size"`
-	Env            map[string]string `yaml:"env"`
-}
-
-type NotificationsConfig struct {
-	// MCP server notifications are always enabled (push via SSE).
-	// No external notification backends (ntfy, webhooks) — Herald uses
-	// the MCP notification protocol to push updates to Claude Chat directly.
-}
-
-type Project struct {
-	Path               string    `yaml:"path"`
-	Description        string    `yaml:"description"`
-	Default            bool      `yaml:"default"`
-	AllowedTools       []string  `yaml:"allowed_tools"`
-	MaxConcurrentTasks int       `yaml:"max_concurrent_tasks"`
-	Git                GitConfig `yaml:"git"`
-}
-
-type GitConfig struct {
-	AutoBranch   bool   `yaml:"auto_branch"`
-	AutoStash    bool   `yaml:"auto_stash"`
-	AutoCommit   bool   `yaml:"auto_commit"`
-	BranchPrefix string `yaml:"branch_prefix"`
-}
-
 type RateLimitConfig struct {
 	RequestsPerMinute int `yaml:"requests_per_minute"`
 	Burst             int `yaml:"burst"`
-}
-
-type TunnelConfig struct {
-	Enabled   bool   `yaml:"enabled"`
-	Provider  string `yaml:"provider"`
-	AuthToken string `yaml:"authtoken"`
-	Domain    string `yaml:"domain"`
 }
 
 // Defaults returns a Config with sensible default values.
@@ -105,28 +58,9 @@ func Defaults() *Config {
 			Path:          "~/.config/herald/herald.db",
 			RetentionDays: 90,
 		},
-		Execution: ExecutionConfig{
-			Executor:       "claude-code",
-			ClaudePath:     "claude",
-			Model:          "claude-sonnet-4-5-20250929",
-			DefaultTimeout: 30 * time.Minute,
-			MaxTimeout:     2 * time.Hour,
-			WorkDir:        "~/.config/herald/work",
-			MaxConcurrent:  3,
-			MaxPromptSize:  102400,  // 100KB
-			MaxOutputSize:  1048576, // 1MB
-			Env: map[string]string{
-				"CLAUDE_CODE_ENTRYPOINT":          "herald",
-				"CLAUDE_CODE_DISABLE_AUTO_UPDATE": "1",
-			},
-		},
 		RateLimit: RateLimitConfig{
 			RequestsPerMinute: 300,
 			Burst:             200,
-		},
-		Tunnel: TunnelConfig{
-			Enabled:  false,
-			Provider: "ngrok",
 		},
 	}
 }

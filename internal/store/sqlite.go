@@ -59,17 +59,17 @@ func NewSQLiteStore(path string) (*SQLiteStore, error) {
 }
 
 func (s *SQLiteStore) migrate() error {
-	// Ensure schema_version table exists
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
+	// Ensure schema_migrations table exists
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
 		applied_at TEXT NOT NULL DEFAULT (datetime('now'))
 	)`)
 	if err != nil {
-		return fmt.Errorf("creating schema_version table: %w", err)
+		return fmt.Errorf("creating schema_migrations table: %w", err)
 	}
 
 	var current int
-	row := s.db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version")
+	row := s.db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
 	if err := row.Scan(&current); err != nil {
 		return fmt.Errorf("reading schema version: %w", err)
 	}
@@ -79,7 +79,7 @@ func (s *SQLiteStore) migrate() error {
 		if _, err := s.db.Exec(migrations[i]); err != nil {
 			return fmt.Errorf("migration %d: %w", i+1, err)
 		}
-		if _, err := s.db.Exec("INSERT INTO schema_version (version) VALUES (?)", i+1); err != nil {
+		if _, err := s.db.Exec("INSERT INTO schema_migrations (version) VALUES (?)", i+1); err != nil {
 			return fmt.Errorf("recording migration %d: %w", i+1, err)
 		}
 	}
@@ -90,139 +90,6 @@ func (s *SQLiteStore) migrate() error {
 // Close closes the database connection.
 func (s *SQLiteStore) Close() error {
 	return s.db.Close()
-}
-
-// --- Tasks ---
-
-func (s *SQLiteStore) CreateTask(t *TaskRecord) error {
-	_, err := s.db.Exec(`INSERT INTO tasks (id, type, project, prompt, context, status, priority, session_id, pid,
-		git_branch, output, progress, error, cost_usd, turns, timeout_minutes, dry_run,
-		created_at, started_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Type, t.Project, t.Prompt, t.Context, t.Status, t.Priority, t.SessionID, t.PID,
-		t.GitBranch, t.Output, t.Progress, t.Error, t.CostUSD, t.Turns,
-		t.TimeoutMinutes, boolToInt(t.DryRun),
-		formatTime(t.CreatedAt), formatTime(t.StartedAt), formatTime(t.CompletedAt))
-	if err != nil {
-		return fmt.Errorf("inserting task: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteStore) GetTask(id string) (*TaskRecord, error) {
-	row := s.db.QueryRow(`SELECT id, type, project, prompt, context, status, priority, session_id, pid,
-		git_branch, output, progress, error, cost_usd, turns, timeout_minutes, dry_run,
-		created_at, started_at, completed_at
-		FROM tasks WHERE id = ?`, id)
-	return scanTask(row)
-}
-
-func (s *SQLiteStore) UpdateTask(t *TaskRecord) error {
-	_, err := s.db.Exec(`UPDATE tasks SET
-		type = ?, status = ?, priority = ?, session_id = ?, pid = ?,
-		git_branch = ?, output = ?, progress = ?, error = ?,
-		cost_usd = ?, turns = ?, timeout_minutes = ?, dry_run = ?,
-		started_at = ?, completed_at = ?
-		WHERE id = ?`,
-		t.Type, t.Status, t.Priority, t.SessionID, t.PID,
-		t.GitBranch, t.Output, t.Progress, t.Error,
-		t.CostUSD, t.Turns, t.TimeoutMinutes, boolToInt(t.DryRun),
-		formatTime(t.StartedAt), formatTime(t.CompletedAt),
-		t.ID)
-	if err != nil {
-		return fmt.Errorf("updating task: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteStore) ListTasks(f TaskFilter) ([]TaskRecord, error) {
-	query := "SELECT id, type, project, prompt, context, status, priority, session_id, pid, git_branch, output, progress, error, cost_usd, turns, timeout_minutes, dry_run, created_at, started_at, completed_at FROM tasks WHERE 1=1"
-	var args []interface{}
-
-	if f.Status != "" && f.Status != "all" {
-		query += " AND status = ?"
-		args = append(args, f.Status)
-	}
-	if f.Project != "" {
-		query += " AND project = ?"
-		args = append(args, f.Project)
-	}
-	if !f.Since.IsZero() {
-		query += " AND created_at >= ?"
-		args = append(args, formatTime(f.Since))
-	}
-
-	query += " ORDER BY created_at DESC"
-
-	if f.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, f.Limit)
-	}
-
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("listing tasks: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var tasks []TaskRecord
-	for rows.Next() {
-		t, err := scanTaskRows(rows)
-		if err != nil {
-			return nil, err
-		}
-		tasks = append(tasks, *t)
-	}
-	return tasks, rows.Err()
-}
-
-func (s *SQLiteStore) GetLinkedTaskBySessionID(sessionID string) (*TaskRecord, error) {
-	row := s.db.QueryRow(`SELECT id, type, project, prompt, context, status, priority, session_id, pid,
-		git_branch, output, progress, error, cost_usd, turns, timeout_minutes, dry_run,
-		created_at, started_at, completed_at
-		FROM tasks WHERE session_id = ? AND status = 'linked'
-		ORDER BY created_at DESC LIMIT 1`, sessionID)
-	return scanTask(row)
-}
-
-// --- Task Events ---
-
-func (s *SQLiteStore) AddEvent(e *TaskEvent) error {
-	_, err := s.db.Exec(`INSERT INTO task_events (task_id, event_type, message, created_at) VALUES (?, ?, ?, ?)`,
-		e.TaskID, e.EventType, e.Message, formatTime(e.CreatedAt))
-	if err != nil {
-		return fmt.Errorf("adding event: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteStore) GetEvents(taskID string, limit int) ([]TaskEvent, error) {
-	query := "SELECT id, task_id, event_type, message, created_at FROM task_events WHERE task_id = ? ORDER BY created_at DESC"
-	var args []interface{}
-	args = append(args, taskID)
-
-	if limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, limit)
-	}
-
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("getting events: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var events []TaskEvent
-	for rows.Next() {
-		var e TaskEvent
-		var createdAt string
-		if err := rows.Scan(&e.ID, &e.TaskID, &e.EventType, &e.Message, &createdAt); err != nil {
-			return nil, fmt.Errorf("scanning event: %w", err)
-		}
-		e.CreatedAt = parseTime(createdAt)
-		events = append(events, e)
-	}
-	return events, rows.Err()
 }
 
 // --- OAuth Tokens ---
@@ -310,29 +177,6 @@ func (s *SQLiteStore) ConsumeAuthCode(codeHash string) (*AuthCodeRecord, error) 
 	return &c, nil
 }
 
-// --- Analytics ---
-
-func (s *SQLiteStore) GetAverageTaskDuration(project string) (time.Duration, int, error) {
-	var avgSeconds sql.NullFloat64
-	var count int
-
-	err := s.db.QueryRow(`SELECT AVG(julianday(completed_at) - julianday(started_at)) * 86400, COUNT(*)
-		FROM tasks
-		WHERE project = ? AND status = 'completed'
-		AND started_at IS NOT NULL AND started_at != ''
-		AND completed_at IS NOT NULL AND completed_at != ''`,
-		project).Scan(&avgSeconds, &count)
-	if err != nil {
-		return 0, 0, fmt.Errorf("querying average task duration: %w", err)
-	}
-
-	if !avgSeconds.Valid || count == 0 {
-		return 0, 0, nil
-	}
-
-	return time.Duration(avgSeconds.Float64 * float64(time.Second)), count, nil
-}
-
 // --- Maintenance ---
 
 func (s *SQLiteStore) Cleanup() error {
@@ -349,48 +193,6 @@ func (s *SQLiteStore) Cleanup() error {
 }
 
 // --- Helpers ---
-
-func scanTask(row *sql.Row) (*TaskRecord, error) {
-	var t TaskRecord
-	var dryRun int
-	var createdAt, startedAt, completedAt string
-
-	err := row.Scan(&t.ID, &t.Type, &t.Project, &t.Prompt, &t.Context, &t.Status, &t.Priority,
-		&t.SessionID, &t.PID, &t.GitBranch, &t.Output, &t.Progress, &t.Error,
-		&t.CostUSD, &t.Turns, &t.TimeoutMinutes, &dryRun,
-		&createdAt, &startedAt, &completedAt)
-	if err != nil {
-		return nil, fmt.Errorf("scanning task: %w", err)
-	}
-
-	t.DryRun = dryRun != 0
-	t.CreatedAt = parseTime(createdAt)
-	t.StartedAt = parseTime(startedAt)
-	t.CompletedAt = parseTime(completedAt)
-
-	return &t, nil
-}
-
-func scanTaskRows(rows *sql.Rows) (*TaskRecord, error) {
-	var t TaskRecord
-	var dryRun int
-	var createdAt, startedAt, completedAt string
-
-	err := rows.Scan(&t.ID, &t.Type, &t.Project, &t.Prompt, &t.Context, &t.Status, &t.Priority,
-		&t.SessionID, &t.PID, &t.GitBranch, &t.Output, &t.Progress, &t.Error,
-		&t.CostUSD, &t.Turns, &t.TimeoutMinutes, &dryRun,
-		&createdAt, &startedAt, &completedAt)
-	if err != nil {
-		return nil, fmt.Errorf("scanning task: %w", err)
-	}
-
-	t.DryRun = dryRun != 0
-	t.CreatedAt = parseTime(createdAt)
-	t.StartedAt = parseTime(startedAt)
-	t.CompletedAt = parseTime(completedAt)
-
-	return &t, nil
-}
 
 func formatTime(t time.Time) string {
 	if t.IsZero() {
