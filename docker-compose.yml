@@ -14,7 +14,7 @@ services:
     ports:
       - "127.0.0.1:8420:8420"
     volumes:
-      # Config directory: litmus.yaml + auto-generated OAuth client secret (must be writable).
+      # Config directory: litmus.yaml + auto-generated OAuth client secrets secret.<client id> (must be writable).
       - ./config:/config
       # Data directory: SQLite database.
       - ./data:/data
@@ -22,6 +22,7 @@ services:
       # Listening on 0.0.0.0 inside the container is set by the image (LITMUS_HOST).
       # Optional overrides:
       # - LITMUS_PUBLIC_URL=https://mcp.example.com/status
-      # - LITMUS_CLIENT_SECRET=${LITMUS_CLIENT_SECRET}
+      # - LITMUS_CLIENT_SECRET_LITMUS_CLAUDE_AI=${LITMUS_CLIENT_SECRET_LITMUS_CLAUDE_AI}
+      # - LITMUS_CLIENT_SECRET_LITMUS_IOS=${LITMUS_CLIENT_SECRET_LITMUS_IOS}
       - LITMUS_LOG_LEVEL=info
     restart: unless-stopped

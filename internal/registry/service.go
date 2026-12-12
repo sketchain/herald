@@ -125,7 +125,7 @@ func (s *Service) Reclaim(ctx context.Context, who *Identity) (bool, error) {
 		return false, nil
 	}
 	t.Hidden = false
-	t.UpdatedAt = s.now()
+	s.touchThread(who, t)
 	ev := s.event(who, t.ProjectID, t.ID, "auto_unhide", "hidden", "visible")
 	if err := s.db.UpdateThread(ctx, t, ev); err != nil {
 		return false, err
@@ -134,6 +134,17 @@ func (s *Service) Reclaim(ctx context.Context, who *Identity) (bool, error) {
 }
 
 // --- Helpers ---
+
+// touchThread / touchProject record the time and author of a change.
+func (s *Service) touchThread(who *Identity, t *store.Thread) {
+	t.UpdatedAt = s.now()
+	t.UpdatedBy = who.Actor()
+}
+
+func (s *Service) touchProject(who *Identity, p *store.Project) {
+	p.UpdatedAt = s.now()
+	p.UpdatedBy = who.Actor()
+}
 
 func (s *Service) event(who *Identity, projectID, threadID, action, before, after string) *store.Event {
 	return &store.Event{
@@ -244,11 +255,12 @@ func (s *Service) CreateProject(ctx context.Context, who *Identity, name, descri
 		TokenHash:   hash,
 		CreatedAt:   now,
 		UpdatedAt:   now,
+		UpdatedBy:   who.Actor(),
 	}
 	ev := s.event(who, p.ID, "", "create_project", "", name)
 	err = s.db.CreateProject(ctx, p, ev)
 	if errors.Is(err, store.ErrConflict) {
-		return nil, "", &Error{Code: CodeConflict, Message: fmt.Sprintf("项目名已存在 / project name already exists: %s", name)}
+		return nil, "", conflictName(name)
 	}
 	if err != nil {
 		return nil, "", err
@@ -267,48 +279,76 @@ func (s *Service) RotateProjectToken(ctx context.Context, who *Identity, ref str
 	}
 	token, hash := newToken(ProjectTokenPrefix)
 	p.TokenHash = hash
-	p.UpdatedAt = s.now()
+	s.touchProject(who, p)
 	if err := s.db.UpdateProject(ctx, p, s.event(who, p.ID, "", "rotate_project_token", "", "")); err != nil {
 		return nil, "", err
 	}
 	return p, token, nil
 }
 
-// UpdateProjectInfo replaces whichever of goal / direction / decisions are given.
-func (s *Service) UpdateProjectInfo(ctx context.Context, who *Identity, ref string, goal, direction, decisions *string) (*store.Project, error) {
+// ProjectPatch lists the project fields to change; nil fields are kept.
+type ProjectPatch struct {
+	Name        *string
+	Description *string
+	Goal        *string
+	Direction   *string
+	Decisions   *string
+}
+
+func conflictName(name string) error {
+	return &Error{Code: CodeConflict, Message: fmt.Sprintf("项目名已存在 / project name already exists: %s", name)}
+}
+
+// UpdateProjectInfo replaces whichever of name / description / goal /
+// direction / decisions are given. The name must stay unique.
+func (s *Service) UpdateProjectInfo(ctx context.Context, who *Identity, ref string, patch ProjectPatch) (*store.Project, error) {
 	if err := requireMain(who, "update_project_info"); err != nil {
 		return nil, err
 	}
-	if goal == nil && direction == nil && decisions == nil {
-		return nil, invalid("至少传一个字段：goal / direction / decisions / at least one of goal, direction, decisions is required")
+	if patch == (ProjectPatch{}) {
+		return nil, invalid("至少传一个字段：name / description / goal / direction / decisions / at least one of name, description, goal, direction, decisions is required")
 	}
 	p, err := s.project(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	var changed []string
-	apply := func(field string, v *string, dst *string) error {
-		if v == nil {
-			return nil
+	if patch.Name != nil {
+		name, err := requireText("name", *patch.Name, maxNameLen)
+		if err != nil {
+			return nil, err
 		}
-		if err := checkLen(field, *v, maxMarkdownLen); err != nil {
-			return err
+		p.Name = name
+		changed = append(changed, "name")
+	}
+	if patch.Description != nil {
+		d := strings.TrimSpace(*patch.Description)
+		if err := checkLen("description", d, maxDescLen); err != nil {
+			return nil, err
 		}
-		*dst = *v
-		changed = append(changed, field)
-		return nil
+		p.Description = d
+		changed = append(changed, "description")
 	}
 	for _, f := range []struct {
 		name string
 		v    *string
 		dst  *string
-	}{{"goal", goal, &p.Goal}, {"direction", direction, &p.Direction}, {"decisions", decisions, &p.Decisions}} {
-		if err := apply(f.name, f.v, f.dst); err != nil {
+	}{{"goal", patch.Goal, &p.Goal}, {"direction", patch.Direction, &p.Direction}, {"decisions", patch.Decisions, &p.Decisions}} {
+		if f.v == nil {
+			continue
+		}
+		if err := checkLen(f.name, *f.v, maxMarkdownLen); err != nil {
 			return nil, err
 		}
+		*f.dst = *f.v
+		changed = append(changed, f.name)
 	}
-	p.UpdatedAt = s.now()
-	if err := s.db.UpdateProject(ctx, p, s.event(who, p.ID, "", "update_project_info", "", strings.Join(changed, ","))); err != nil {
+	s.touchProject(who, p)
+	err = s.db.UpdateProject(ctx, p, s.event(who, p.ID, "", "update_project_info", "", strings.Join(changed, ",")))
+	if errors.Is(err, store.ErrConflict) {
+		return nil, conflictName(p.Name)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -316,15 +356,18 @@ func (s *Service) UpdateProjectInfo(ctx context.Context, who *Identity, ref stri
 
 // ProjectSummary is one row of the all-projects overview.
 type ProjectSummary struct {
-	Project     store.Project
-	Threads     int // visible threads
-	Hidden      int
-	Active      int
-	Blocked     int
-	Done        int
-	TodosDone   int
-	TodosTotal  int
-	LastUpdated time.Time
+	Project    store.Project
+	Threads    int // visible threads
+	Hidden     int
+	Active     int
+	Blocked    int
+	Done       int
+	TodosDone  int
+	TodosTotal int
+	// LastUpdated / LastUpdatedBy: the latest change to the project or any of
+	// its threads (hidden ones included).
+	LastUpdated   time.Time
+	LastUpdatedBy string
 }
 
 // ThreadSummary is a thread with its todo counts and project name.
@@ -337,9 +380,8 @@ type ThreadSummary struct {
 
 // ProjectDetail is the overview of a single project.
 type ProjectDetail struct {
-	Project store.Project
-	Threads []ThreadSummary // visible threads only
-	Hidden  int
+	Summary ProjectSummary
+	Threads []ThreadSummary // visible threads, plus hidden ones when asked for
 }
 
 // Overview lists every project with aggregated thread and todo counts.
@@ -359,10 +401,14 @@ func (s *Service) Overview(ctx context.Context, who *Identity) ([]ProjectSummary
 	if err != nil {
 		return nil, err
 	}
+	return summarizeProjects(projects, threads, counts), nil
+}
+
+func summarizeProjects(projects []store.Project, threads []store.Thread, counts map[string]store.TodoCount) []ProjectSummary {
 	byID := make(map[string]*ProjectSummary, len(projects))
 	out := make([]ProjectSummary, len(projects))
 	for i, p := range projects {
-		out[i] = ProjectSummary{Project: p, LastUpdated: p.UpdatedAt}
+		out[i] = ProjectSummary{Project: p, LastUpdated: p.UpdatedAt, LastUpdatedBy: p.UpdatedBy}
 		byID[p.ID] = &out[i]
 	}
 	for _, t := range threads {
@@ -372,6 +418,7 @@ func (s *Service) Overview(ctx context.Context, who *Identity) ([]ProjectSummary
 		}
 		if t.UpdatedAt.After(ps.LastUpdated) {
 			ps.LastUpdated = t.UpdatedAt
+			ps.LastUpdatedBy = t.UpdatedBy
 		}
 		if t.Hidden {
 			ps.Hidden++
@@ -390,11 +437,12 @@ func (s *Service) Overview(ctx context.Context, who *Identity) ([]ProjectSummary
 		ps.TodosDone += c.Done
 		ps.TodosTotal += c.Total
 	}
-	return out, nil
+	return out
 }
 
-// ProjectOverview returns a project's content and its visible threads.
-func (s *Service) ProjectOverview(ctx context.Context, who *Identity, ref string) (*ProjectDetail, error) {
+// ProjectOverview returns a project's content, counts and threads. Hidden
+// threads are counted always and listed only when includeHidden is set.
+func (s *Service) ProjectOverview(ctx context.Context, who *Identity, ref string, includeHidden bool) (*ProjectDetail, error) {
 	if err := requireMain(who, "project_overview"); err != nil {
 		return nil, err
 	}
@@ -406,10 +454,15 @@ func (s *Service) ProjectOverview(ctx context.Context, who *Identity, ref string
 	if err != nil {
 		return nil, err
 	}
-	d := &ProjectDetail{Project: *p}
+	raw := make([]store.Thread, len(threads))
+	counts := make(map[string]store.TodoCount, len(threads))
+	for i, t := range threads {
+		raw[i] = t.Thread
+		counts[t.Thread.ID] = store.TodoCount{Done: t.TodosDone, Total: t.TodosTotal}
+	}
+	d := &ProjectDetail{Summary: summarizeProjects([]store.Project{*p}, raw, counts)[0], Threads: []ThreadSummary{}}
 	for _, t := range threads {
-		if t.Thread.Hidden {
-			d.Hidden++
+		if t.Thread.Hidden && !includeHidden {
 			continue
 		}
 		d.Threads = append(d.Threads, t)
@@ -467,22 +520,47 @@ func (s *Service) ListThreads(ctx context.Context, who *Identity, projectRef, st
 
 // ThreadDetail is a thread with all its todos and, for main, recent events.
 type ThreadDetail struct {
-	Thread      store.Thread
-	ProjectName string
-	Todos       []store.Todo
-	Events      []store.Event
+	ThreadSummary
+	Todos  []store.Todo
+	Events []store.Event
 }
 
-func (s *Service) detail(ctx context.Context, t *store.Thread, withEvents bool) (*ThreadDetail, error) {
+// summary completes a thread with its project name and todo counts.
+func (s *Service) summary(ctx context.Context, t *store.Thread) (*ThreadSummary, error) {
 	p, err := s.db.GetProject(ctx, t.ProjectID)
 	if err != nil {
 		return nil, fmt.Errorf("loading project: %w", err)
+	}
+	c, err := s.db.ThreadTodoCount(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &ThreadSummary{Thread: *t, ProjectName: p.Name, TodosDone: c.Done, TodosTotal: c.Total}, nil
+}
+
+// written returns the summary of a thread just written, reloaded so that
+// changes made by the store (todo touches) are included.
+func (s *Service) written(ctx context.Context, threadID string, err error) (*ThreadSummary, error) {
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.db.GetThread(ctx, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("reloading thread: %w", err)
+	}
+	return s.summary(ctx, t)
+}
+
+func (s *Service) detail(ctx context.Context, t *store.Thread, withEvents bool) (*ThreadDetail, error) {
+	sum, err := s.summary(ctx, t)
+	if err != nil {
+		return nil, err
 	}
 	todos, err := s.db.ListTodos(ctx, t.ID)
 	if err != nil {
 		return nil, err
 	}
-	d := &ThreadDetail{Thread: *t, ProjectName: p.Name, Todos: todos}
+	d := &ThreadDetail{ThreadSummary: *sum, Todos: todos}
 	if withEvents {
 		if d.Events, err = s.db.ListThreadEvents(ctx, t.ID, threadEvents); err != nil {
 			return nil, err
@@ -504,7 +582,7 @@ func (s *Service) GetThread(ctx context.Context, who *Identity, threadID string)
 }
 
 // RenameThread changes a thread's display name.
-func (s *Service) RenameThread(ctx context.Context, who *Identity, threadID, name string) (*store.Thread, error) {
+func (s *Service) RenameThread(ctx context.Context, who *Identity, threadID, name string) (*ThreadSummary, error) {
 	if err := requireMain(who, "rename_thread"); err != nil {
 		return nil, err
 	}
@@ -518,12 +596,12 @@ func (s *Service) RenameThread(ctx context.Context, who *Identity, threadID, nam
 	}
 	before := t.Name
 	t.Name = name
-	t.UpdatedAt = s.now()
-	return t, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "rename_thread", before, name))
+	s.touchThread(who, t)
+	return s.written(ctx, t.ID, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "rename_thread", before, name)))
 }
 
 // SetHidden hides or un-hides a thread (main thread only).
-func (s *Service) SetHidden(ctx context.Context, who *Identity, threadID string, hidden bool) (*store.Thread, error) {
+func (s *Service) SetHidden(ctx context.Context, who *Identity, threadID string, hidden bool) (*ThreadSummary, error) {
 	tool := "unhide_thread"
 	if hidden {
 		tool = "hide_thread"
@@ -535,13 +613,13 @@ func (s *Service) SetHidden(ctx context.Context, who *Identity, threadID string,
 	if err != nil {
 		return nil, err
 	}
-	return t, s.setHidden(ctx, who, t, hidden, tool)
+	return s.written(ctx, t.ID, s.setHidden(ctx, who, t, hidden, tool))
 }
 
 func (s *Service) setHidden(ctx context.Context, who *Identity, t *store.Thread, hidden bool, action string) error {
 	before, after := visibility(t.Hidden), visibility(hidden)
 	t.Hidden = hidden
-	t.UpdatedAt = s.now()
+	s.touchThread(who, t)
 	return s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, action, before, after))
 }
 
@@ -593,6 +671,7 @@ func (s *Service) OpenThread(ctx context.Context, who *Identity, projectRef, nam
 		TokenHash: hash,
 		CreatedAt: now,
 		UpdatedAt: now,
+		UpdatedBy: who.Actor(),
 	}
 	if err := s.db.CreateThread(ctx, t, s.event(who, p.ID, t.ID, "open_thread", "", name)); err != nil {
 		return nil, nil, "", err
@@ -613,7 +692,7 @@ func (s *Service) MyThread(ctx context.Context, who *Identity) (*ThreadDetail, e
 }
 
 // HideSelf hides the caller's own thread. Using the token again un-hides it.
-func (s *Service) HideSelf(ctx context.Context, who *Identity) (*store.Thread, error) {
+func (s *Service) HideSelf(ctx context.Context, who *Identity) (*ThreadSummary, error) {
 	if who.Kind != KindThread {
 		return nil, forbidden("hide_self 仅限线程 token；主线程请用 hide_thread / hide_self requires a thread token; the main thread should use hide_thread")
 	}
@@ -621,11 +700,11 @@ func (s *Service) HideSelf(ctx context.Context, who *Identity) (*store.Thread, e
 	if err != nil {
 		return nil, err
 	}
-	return t, s.setHidden(ctx, who, t, true, "hide_self")
+	return s.written(ctx, t.ID, s.setHidden(ctx, who, t, true, "hide_self"))
 }
 
 // SetCurrent replaces the thread's one-line "currently doing" text.
-func (s *Service) SetCurrent(ctx context.Context, who *Identity, threadID, text string) (*store.Thread, error) {
+func (s *Service) SetCurrent(ctx context.Context, who *Identity, threadID, text string) (*ThreadSummary, error) {
 	t, err := s.targetThread(ctx, who, threadID, "set_current")
 	if err != nil {
 		return nil, err
@@ -636,12 +715,12 @@ func (s *Service) SetCurrent(ctx context.Context, who *Identity, threadID, text 
 	}
 	before := t.Current
 	t.Current = text
-	t.UpdatedAt = s.now()
-	return t, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "set_current", before, text))
+	s.touchThread(who, t)
+	return s.written(ctx, t.ID, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "set_current", before, text)))
 }
 
 // SetStatus changes the thread status (active / blocked / done).
-func (s *Service) SetStatus(ctx context.Context, who *Identity, threadID, status string) (*store.Thread, error) {
+func (s *Service) SetStatus(ctx context.Context, who *Identity, threadID, status string) (*ThreadSummary, error) {
 	t, err := s.targetThread(ctx, who, threadID, "set_status")
 	if err != nil {
 		return nil, err
@@ -652,16 +731,31 @@ func (s *Service) SetStatus(ctx context.Context, who *Identity, threadID, status
 	}
 	before := t.Status
 	t.Status = status
-	t.UpdatedAt = s.now()
-	return t, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "set_status", before, status))
+	s.touchThread(who, t)
+	return s.written(ctx, t.ID, s.db.UpdateThread(ctx, t, s.event(who, t.ProjectID, t.ID, "set_status", before, status)))
 }
 
 func validTodoState(state string) bool {
 	return state == TodoTodo || state == TodoDoing || state == TodoDone
 }
 
+// TodoChange is the result of a todo write: the todo (as removed, for
+// remove_todo) and its thread after the change.
+type TodoChange struct {
+	Todo   store.Todo
+	Thread ThreadSummary
+}
+
+func (s *Service) todoChange(ctx context.Context, td *store.Todo, err error) (*TodoChange, error) {
+	sum, err := s.written(ctx, td.ThreadID, err)
+	if err != nil {
+		return nil, err
+	}
+	return &TodoChange{Todo: *td, Thread: *sum}, nil
+}
+
 // AddTodo appends a todo to the thread.
-func (s *Service) AddTodo(ctx context.Context, who *Identity, threadID, text string) (*store.Todo, error) {
+func (s *Service) AddTodo(ctx context.Context, who *Identity, threadID, text string) (*TodoChange, error) {
 	t, err := s.targetThread(ctx, who, threadID, "add_todo")
 	if err != nil {
 		return nil, err
@@ -672,10 +766,7 @@ func (s *Service) AddTodo(ctx context.Context, who *Identity, threadID, text str
 	}
 	now := s.now()
 	td := &store.Todo{ID: newID("todo_"), ThreadID: t.ID, Text: text, State: TodoTodo, CreatedAt: now, UpdatedAt: now}
-	if err := s.db.CreateTodo(ctx, td, s.event(who, t.ProjectID, t.ID, "add_todo", "", td.ID+" "+text)); err != nil {
-		return nil, err
-	}
-	return td, nil
+	return s.todoChange(ctx, td, s.db.CreateTodo(ctx, td, s.event(who, t.ProjectID, t.ID, "add_todo", "", td.ID+" "+text)))
 }
 
 func (s *Service) todoOf(ctx context.Context, t *store.Thread, todoID string) (*store.Todo, error) {
@@ -691,7 +782,7 @@ func (s *Service) todoOf(ctx context.Context, t *store.Thread, todoID string) (*
 }
 
 // UpdateTodo changes one todo's text and/or state without touching the others.
-func (s *Service) UpdateTodo(ctx context.Context, who *Identity, threadID, todoID string, text, state *string) (*store.Todo, error) {
+func (s *Service) UpdateTodo(ctx context.Context, who *Identity, threadID, todoID string, text, state *string) (*TodoChange, error) {
 	t, err := s.targetThread(ctx, who, threadID, "update_todo")
 	if err != nil {
 		return nil, err
@@ -720,11 +811,11 @@ func (s *Service) UpdateTodo(ctx context.Context, who *Identity, threadID, todoI
 	}
 	td.UpdatedAt = s.now()
 	ev := s.event(who, t.ProjectID, t.ID, "update_todo", td.ID+" "+before, td.ID+" "+td.State+" "+td.Text)
-	return td, s.db.UpdateTodo(ctx, td, ev)
+	return s.todoChange(ctx, td, s.db.UpdateTodo(ctx, td, ev))
 }
 
 // RemoveTodo deletes one todo from the thread.
-func (s *Service) RemoveTodo(ctx context.Context, who *Identity, threadID, todoID string) (*store.Todo, error) {
+func (s *Service) RemoveTodo(ctx context.Context, who *Identity, threadID, todoID string) (*TodoChange, error) {
 	t, err := s.targetThread(ctx, who, threadID, "remove_todo")
 	if err != nil {
 		return nil, err
@@ -734,5 +825,5 @@ func (s *Service) RemoveTodo(ctx context.Context, who *Identity, threadID, todoI
 		return nil, err
 	}
 	ev := s.event(who, t.ProjectID, t.ID, "remove_todo", td.ID+" "+td.State+" "+td.Text, "")
-	return td, s.db.DeleteTodo(ctx, t.ID, td.ID, s.now(), ev)
+	return s.todoChange(ctx, td, s.db.DeleteTodo(ctx, t.ID, td.ID, s.now(), ev))
 }

@@ -172,12 +172,12 @@ func TestThreadToken_CannotActOnAnotherThread(t *testing.T) {
 	// Todos of another thread are not reachable either, even by ID.
 	todoB, err := f.svc.AddTodo(ctx, f.whoB, "", "b's item")
 	require.NoError(t, err)
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", todoB.ID, nil, new(TodoDone))
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", todoB.Todo.ID, nil, new(TodoDone))
 	requireCode(t, err, CodeNotFound)
-	_, err = f.svc.RemoveTodo(ctx, f.whoA, "", todoB.ID)
+	_, err = f.svc.RemoveTodo(ctx, f.whoA, "", todoB.Todo.ID)
 	requireCode(t, err, CodeNotFound)
 
-	got, err := f.db.GetTodo(ctx, todoB.ID)
+	got, err := f.db.GetTodo(ctx, todoB.Todo.ID)
 	require.NoError(t, err)
 	assert.Equal(t, TodoTodo, got.State, "foreign todo must be untouched")
 }
@@ -188,7 +188,7 @@ func TestThreadToken_WhenThreadIDIsOwn_IsAccepted(t *testing.T) {
 
 	th, err := f.svc.SetCurrent(context.Background(), f.whoA, f.threadA.ID, "working")
 	require.NoError(t, err)
-	assert.Equal(t, "working", th.Current)
+	assert.Equal(t, "working", th.Thread.Current)
 }
 
 func TestMain_ThreadSideWrites_RequireThreadID(t *testing.T) {
@@ -201,7 +201,7 @@ func TestMain_ThreadSideWrites_RequireThreadID(t *testing.T) {
 
 	th, err := f.svc.SetStatus(ctx, mainID, f.threadB.ID, StatusBlocked)
 	require.NoError(t, err)
-	assert.Equal(t, StatusBlocked, th.Status)
+	assert.Equal(t, StatusBlocked, th.Thread.Status)
 }
 
 func TestProjectToken_CannotUseThreadSideTools(t *testing.T) {
@@ -224,15 +224,15 @@ func TestUpdateTodo_ChangesOnlyTheTargetItem(t *testing.T) {
 	t3, err := f.svc.AddTodo(ctx, f.whoA, "", "three")
 	require.NoError(t, err)
 
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", t2.ID, new("two (edited)"), new(TodoDoing))
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", t2.Todo.ID, new("two (edited)"), new(TodoDoing))
 	require.NoError(t, err)
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", t3.ID, nil, new(TodoDone))
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", t3.Todo.ID, nil, new(TodoDone))
 	require.NoError(t, err)
 
 	todos, err := f.db.ListTodos(ctx, f.threadA.ID)
 	require.NoError(t, err)
 	require.Len(t, todos, 3)
-	assert.Equal(t, []string{t1.ID, t2.ID, t3.ID}, []string{todos[0].ID, todos[1].ID, todos[2].ID}, "order preserved")
+	assert.Equal(t, []string{t1.Todo.ID, t2.Todo.ID, t3.Todo.ID}, []string{todos[0].ID, todos[1].ID, todos[2].ID}, "order preserved")
 	assert.Equal(t, "one", todos[0].Text)
 	assert.Equal(t, TodoTodo, todos[0].State)
 	assert.Equal(t, "two (edited)", todos[1].Text)
@@ -240,11 +240,11 @@ func TestUpdateTodo_ChangesOnlyTheTargetItem(t *testing.T) {
 	assert.Equal(t, "three", todos[2].Text, "text untouched when only state is given")
 	assert.Equal(t, TodoDone, todos[2].State)
 
-	_, err = f.svc.RemoveTodo(ctx, f.whoA, "", t2.ID)
+	_, err = f.svc.RemoveTodo(ctx, f.whoA, "", t2.Todo.ID)
 	require.NoError(t, err)
 	todos, err = f.db.ListTodos(ctx, f.threadA.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{t1.ID, t3.ID}, []string{todos[0].ID, todos[1].ID})
+	assert.Equal(t, []string{t1.Todo.ID, t3.Todo.ID}, []string{todos[0].ID, todos[1].ID})
 }
 
 func TestUpdateTodo_WhenNothingToChangeOrBadState_IsInvalid(t *testing.T) {
@@ -254,9 +254,9 @@ func TestUpdateTodo_WhenNothingToChangeOrBadState_IsInvalid(t *testing.T) {
 	td, err := f.svc.AddTodo(ctx, f.whoA, "", "one")
 	require.NoError(t, err)
 
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.ID, nil, nil)
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.Todo.ID, nil, nil)
 	requireCode(t, err, CodeInvalid)
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.ID, nil, new("finished"))
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.Todo.ID, nil, new("finished"))
 	requireCode(t, err, CodeInvalid)
 	_, err = f.svc.SetStatus(ctx, f.whoA, "", "paused")
 	requireCode(t, err, CodeInvalid)
@@ -273,7 +273,7 @@ func TestWrites_AppendEventsWithActorAndBeforeAfter(t *testing.T) {
 	require.NoError(t, err)
 	td, err := f.svc.AddTodo(ctx, f.whoA, "", "item")
 	require.NoError(t, err)
-	_, err = f.svc.UpdateTodo(ctx, mainID, f.threadA.ID, td.ID, nil, new(TodoDone))
+	_, err = f.svc.UpdateTodo(ctx, mainID, f.threadA.ID, td.Todo.ID, nil, new(TodoDone))
 	require.NoError(t, err)
 	_, err = f.svc.RenameThread(ctx, mainID, f.threadA.ID, "renamed")
 	require.NoError(t, err)
@@ -352,7 +352,7 @@ func TestOverview_CountsVisibleThreadsAndTodos(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.svc.AddTodo(ctx, f.whoA, "", "a2")
 	require.NoError(t, err)
-	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.ID, nil, new(TodoDone))
+	_, err = f.svc.UpdateTodo(ctx, f.whoA, "", td.Todo.ID, nil, new(TodoDone))
 	require.NoError(t, err)
 	hidden, _, _, err := f.svc.OpenThread(ctx, f.projectWho, "", "gone")
 	require.NoError(t, err)
@@ -371,10 +371,15 @@ func TestOverview_CountsVisibleThreadsAndTodos(t *testing.T) {
 	assert.Equal(t, 1, ps.TodosDone)
 	assert.Equal(t, 2, ps.TodosTotal)
 
-	d, err := f.svc.ProjectOverview(ctx, mainID, f.project.ID)
+	d, err := f.svc.ProjectOverview(ctx, mainID, f.project.ID, false)
 	require.NoError(t, err)
 	assert.Len(t, d.Threads, 2)
-	assert.Equal(t, 1, d.Hidden)
+	assert.Equal(t, 1, d.Summary.Hidden)
+
+	d, err = f.svc.ProjectOverview(ctx, mainID, f.project.ID, true)
+	require.NoError(t, err)
+	assert.Len(t, d.Threads, 3, "include_hidden lists hidden threads too")
+	assert.Equal(t, 1, d.Summary.Hidden)
 }
 
 func TestUpdateProjectInfo_ReplacesOnlyGivenFields(t *testing.T) {
@@ -382,16 +387,110 @@ func TestUpdateProjectInfo_ReplacesOnlyGivenFields(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	_, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", new("# Goal"), new("north"), nil)
+	_, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{Goal: new("# Goal"), Direction: new("north")})
 	require.NoError(t, err)
-	p, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", nil, nil, new("- use sqlite"))
+	p, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{Decisions: new("- use sqlite")})
 	require.NoError(t, err)
 	assert.Equal(t, "# Goal", p.Goal)
 	assert.Equal(t, "north", p.Direction)
 	assert.Equal(t, "- use sqlite", p.Decisions)
+	assert.Equal(t, "alpha", p.Name)
+	assert.Equal(t, "first project", p.Description)
 
-	_, err = f.svc.UpdateProjectInfo(ctx, mainID, "alpha", nil, nil, nil)
+	_, err = f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{})
 	requireCode(t, err, CodeInvalid)
+}
+
+func TestUpdateProjectInfo_WhenNameAndDescriptionGiven_ThenRenamesAndKeepsRest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+
+	_, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{Goal: new("g")})
+	require.NoError(t, err)
+	p, err := f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{Name: new("  beta "), Description: new("")})
+	require.NoError(t, err)
+	assert.Equal(t, "beta", p.Name)
+	assert.Empty(t, p.Description)
+	assert.Equal(t, "g", p.Goal)
+
+	got, err := f.db.GetProject(ctx, f.project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "beta", got.Name)
+	who, err := f.svc.ResolveToken(ctx, f.projectToken)
+	require.NoError(t, err)
+	assert.Equal(t, "beta", who.ProjectName, "project token keeps working after a rename")
+
+	_, err = f.svc.UpdateProjectInfo(ctx, mainID, "beta", ProjectPatch{Name: new(" ")})
+	requireCode(t, err, CodeInvalid)
+}
+
+func TestUpdateProjectInfo_WhenNameTaken_ReturnsConflict(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+
+	_, _, err := f.svc.CreateProject(ctx, mainID, "gamma", "")
+	require.NoError(t, err)
+	_, err = f.svc.UpdateProjectInfo(ctx, mainID, "alpha", ProjectPatch{Name: new("gamma")})
+	requireCode(t, err, CodeConflict)
+
+	got, err := f.db.GetProject(ctx, f.project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "alpha", got.Name, "nothing changed")
+}
+
+func TestUpdatedBy_RecordsLatestModifierOfProjectsAndThreads(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	ios := &Identity{Kind: KindMain, ClientID: "litmus-ios", ClientName: "iOS"}
+	web := &Identity{Kind: KindMain, ClientID: "litmus-claude-ai", ClientName: "claude.ai"}
+
+	assert.Equal(t, "project:alpha", f.threadA.UpdatedBy, "creator of the thread")
+	assert.Equal(t, "main", f.project.UpdatedBy)
+
+	// Thread writes: last writer wins, todo changes included.
+	ch, err := f.svc.AddTodo(ctx, f.whoA, "", "x")
+	require.NoError(t, err)
+	assert.Equal(t, "thread:"+f.threadA.ID, ch.Thread.Thread.UpdatedBy)
+	ch, err = f.svc.UpdateTodo(ctx, ios, f.threadA.ID, ch.Todo.ID, new("y"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, "main:iOS", ch.Thread.Thread.UpdatedBy)
+	assert.Equal(t, 1, ch.Thread.TodosTotal)
+	sum, err := f.svc.SetStatus(ctx, web, f.threadA.ID, StatusBlocked)
+	require.NoError(t, err)
+	assert.Equal(t, "main:claude.ai", sum.Thread.UpdatedBy)
+
+	// Project writes and the aggregate in the overview.
+	p, err := f.svc.UpdateProjectInfo(ctx, ios, "alpha", ProjectPatch{Goal: new("g")})
+	require.NoError(t, err)
+	assert.Equal(t, "main:iOS", p.UpdatedBy)
+	list, err := f.svc.Overview(ctx, web)
+	require.NoError(t, err)
+	assert.Equal(t, "main:iOS", list[0].LastUpdatedBy)
+	_, err = f.svc.SetCurrent(ctx, f.whoB, "", "busy")
+	require.NoError(t, err)
+	list, err = f.svc.Overview(ctx, web)
+	require.NoError(t, err)
+	assert.Equal(t, "thread:"+f.threadB.ID, list[0].LastUpdatedBy, "latest change among project and threads")
+	assert.Equal(t, "main:iOS", list[0].Project.UpdatedBy, "project's own modifier unchanged")
+
+	// Events record main:<client>.
+	d, err := f.svc.GetThread(ctx, web, f.threadA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "main:claude.ai", d.Events[0].Actor)
+	assert.Equal(t, "main:iOS", d.Events[1].Actor)
+}
+
+func TestIsUserActor(t *testing.T) {
+	t.Parallel()
+	assert.True(t, IsUserActor("main:iOS"))
+	assert.True(t, IsUserActor("main:ios"))
+	assert.False(t, IsUserActor("main:claude.ai"))
+	assert.False(t, IsUserActor("thread:iOS"))
+	assert.False(t, IsUserActor("main"))
+	assert.Equal(t, "main:iOS", (&Identity{Kind: KindMain, ClientName: "iOS"}).Actor())
 }
 
 func TestMainOnlyOperations_RejectProjectAndThreadTokens(t *testing.T) {

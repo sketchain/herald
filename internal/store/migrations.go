@@ -87,4 +87,15 @@ var migrations = []string{
 
 	CREATE INDEX IF NOT EXISTS idx_events_thread_id ON events(thread_id, id);
 	CREATE INDEX IF NOT EXISTS idx_events_project_id ON events(project_id, id);`,
+
+	// Migration 3: record who made the latest change of each project and
+	// thread ("main:<client>", "thread:<id>", "project:<name>"); the time is
+	// updated_at. Backfilled from the event log.
+	`ALTER TABLE projects ADD COLUMN updated_by TEXT NOT NULL DEFAULT '';
+	ALTER TABLE threads ADD COLUMN updated_by TEXT NOT NULL DEFAULT '';
+
+	UPDATE projects SET updated_by = COALESCE(
+		(SELECT actor FROM events WHERE events.project_id = projects.id AND events.thread_id = '' ORDER BY events.id DESC LIMIT 1), '');
+	UPDATE threads SET updated_by = COALESCE(
+		(SELECT actor FROM events WHERE events.thread_id = threads.id ORDER BY events.id DESC LIMIT 1), '');`,
 }

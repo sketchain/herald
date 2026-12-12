@@ -1,29 +1,41 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sketchain/litmus/internal/config"
 )
 
-// OAuthServer implements OAuth 2.1 with PKCE for Claude Chat Custom Connectors.
+// Client is one registered OAuth client. Tokens are signed with a key
+// derived from the client's own secret, so rotating one client's secret
+// invalidates only that client's tokens.
+type Client struct {
+	ID           string
+	Name         string
+	redirectURIs []string
+	secretHash   [sha256.Size]byte // SHA-256 of the client secret — never stored in plaintext
+	signingKey   []byte            // HMAC key for this client's JWTs
+}
+
+// OAuthServer implements OAuth 2.1 with PKCE for the main-thread clients
+// (claude.ai Custom Connector, Litmus-iOS, ...).
 type OAuthServer struct {
-	clientID         string
-	clientSecretHash [sha256.Size]byte // SHA-256 of client secret — never stored in plaintext
-	publicURL        string
-	secret           []byte // HMAC signing key derived from client secret
-	redirectURIs     []string
+	clients   map[string]*Client
+	publicURL string
 
 	accessTTL  time.Duration
 	refreshTTL time.Duration
@@ -31,14 +43,35 @@ type OAuthServer struct {
 	store AuthStore
 }
 
-// NewOAuthServer creates an OAuth 2.1 server from config.
-func NewOAuthServer(cfg config.AuthConfig, publicURL string) *OAuthServer {
+// NewOAuthServer creates an OAuth 2.1 server from config with in-memory storage.
+func NewOAuthServer(cfg config.AuthConfig, publicURL string) (*OAuthServer, error) {
 	return NewOAuthServerWithStore(cfg, publicURL, NewMemoryAuthStore())
 }
 
 // NewOAuthServerWithStore creates an OAuth 2.1 server with the given auth store.
-func NewOAuthServerWithStore(cfg config.AuthConfig, publicURL string, store AuthStore) *OAuthServer {
-	secret := sha256.Sum256([]byte(cfg.ClientSecret))
+// Every client must have a non-empty secret.
+func NewOAuthServerWithStore(cfg config.AuthConfig, publicURL string, store AuthStore) (*OAuthServer, error) {
+	if len(cfg.Clients) == 0 {
+		return nil, errors.New("no OAuth client configured")
+	}
+	clients := make(map[string]*Client, len(cfg.Clients))
+	for _, c := range cfg.Clients {
+		if c.ID == "" || c.Secret == "" {
+			return nil, fmt.Errorf("OAuth client %q has no id or no secret", c.ID)
+		}
+		if _, dup := clients[c.ID]; dup {
+			return nil, fmt.Errorf("duplicate OAuth client id %q", c.ID)
+		}
+		mac := hmac.New(sha256.New, []byte(c.Secret))
+		mac.Write([]byte("litmus-jwt-signing-key"))
+		clients[c.ID] = &Client{
+			ID:           c.ID,
+			Name:         c.Name,
+			redirectURIs: append([]string(nil), c.RedirectURIs...),
+			secretHash:   sha256.Sum256([]byte(c.Secret)),
+			signingKey:   mac.Sum(nil),
+		}
+	}
 
 	accessTTL := cfg.AccessTokenTTL
 	if accessTTL == 0 {
@@ -50,37 +83,44 @@ func NewOAuthServerWithStore(cfg config.AuthConfig, publicURL string, store Auth
 	}
 
 	return &OAuthServer{
-		clientID:         cfg.ClientID,
-		clientSecretHash: sha256.Sum256([]byte(cfg.ClientSecret)),
-		publicURL:        strings.TrimRight(publicURL, "/"),
-		secret:           secret[:],
-		redirectURIs:     cfg.RedirectURIs,
-		accessTTL:        accessTTL,
-		refreshTTL:       refreshTTL,
-		store:            store,
+		clients:    clients,
+		publicURL:  strings.TrimRight(publicURL, "/"),
+		accessTTL:  accessTTL,
+		refreshTTL: refreshTTL,
+		store:      store,
+	}, nil
+}
+
+// client returns the registered client with this ID, or nil.
+func (s *OAuthServer) client(id string) *Client {
+	return s.clients[id]
+}
+
+// ClientName returns the display name of a registered client ("" if unknown).
+func (s *OAuthServer) ClientName(id string) string {
+	if c := s.client(id); c != nil {
+		return c.Name
 	}
+	return ""
 }
 
-// verifyClientSecret checks the provided secret against the stored hash using
-// constant-time comparison to prevent timing attacks.
-func (s *OAuthServer) verifyClientSecret(provided string) bool {
-	h := sha256.Sum256([]byte(provided))
-	return subtle.ConstantTimeCompare(h[:], s.clientSecretHash[:]) == 1
-}
-
-// isValidRedirectURI checks the URI against the configured allowlist (exact match).
-func (s *OAuthServer) isValidRedirectURI(uri string) bool {
-	for _, allowed := range s.redirectURIs {
-		if uri == allowed {
-			return true
-		}
+// authenticate returns the client when id and secret match a registered client.
+// The secret is compared in constant time.
+func (s *OAuthServer) authenticate(id, secret string) *Client {
+	c := s.client(id)
+	if c == nil {
+		return nil
 	}
-	return false
+	h := sha256.Sum256([]byte(secret))
+	if subtle.ConstantTimeCompare(h[:], c.secretHash[:]) != 1 {
+		return nil
+	}
+	return c
 }
 
-// Secret returns the HMAC signing key (for middleware use).
-func (s *OAuthServer) Secret() []byte {
-	return s.secret
+// allowsRedirect checks the URI against the client's allowlist (exact match).
+func (c *Client) allowsRedirect(uri string) bool {
+	return slices.Contains(c.redirectURIs, uri)
 }
 
 // PublicURL returns the externally visible base URL (scheme, host and any path prefix).
@@ -157,9 +197,21 @@ func (s *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	state := q.Get("state")
 	scope := q.Get("scope")
 
-	// Validate redirect_uri BEFORE any redirect to prevent open redirect.
-	// If invalid, respond with HTTP 400 JSON — never redirect to an untrusted URI.
-	if redirectURI == "" || !s.isValidRedirectURI(redirectURI) {
+	// Validate client_id and redirect_uri BEFORE any redirect to prevent open
+	// redirect. If either is invalid, respond with HTTP 400 JSON — never
+	// redirect to an untrusted URI.
+	client := s.client(clientID)
+	if client == nil {
+		slog.Warn("authorization request with unknown client_id", "client_id", clientID)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error":             "invalid_client",
+			"error_description": "unknown client_id",
+		})
+		return
+	}
+	if redirectURI == "" || !client.allowsRedirect(redirectURI) {
 		slog.Warn("authorization request with invalid redirect_uri",
 			"redirect_uri", redirectURI,
 			"client_id", clientID)
@@ -174,11 +226,6 @@ func (s *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	if responseType != "code" {
 		oauthError(w, r, redirectURI, state, "unsupported_response_type", "only 'code' is supported")
-		return
-	}
-
-	if clientID != s.clientID {
-		oauthError(w, r, redirectURI, state, "invalid_client", "unknown client_id")
 		return
 	}
 
@@ -208,6 +255,7 @@ func (s *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("authorization code issued",
 		"client_id", clientID,
+		"client", client.Name,
 		"scope", scope)
 
 	redirectURL := buildRedirect(redirectURI, map[string]string{
@@ -244,12 +292,8 @@ func (s *OAuthServer) handleAuthorizationCode(w http.ResponseWriter, r *http.Req
 	redirectURI := r.FormValue("redirect_uri")
 	codeVerifier := r.FormValue("code_verifier")
 
-	if clientID != s.clientID {
-		tokenError(w, http.StatusUnauthorized, "invalid_client", "")
-		return
-	}
-
-	if !s.verifyClientSecret(clientSecret) {
+	client := s.authenticate(clientID, clientSecret)
+	if client == nil {
 		tokenError(w, http.StatusUnauthorized, "invalid_client", "")
 		return
 	}
@@ -261,8 +305,9 @@ func (s *OAuthServer) handleAuthorizationCode(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if authCode.ClientID != clientID {
-		tokenError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
+	// The code is bound to the client it was issued to.
+	if authCode.ClientID != client.ID {
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "authorization code was issued to another client")
 		return
 	}
 
@@ -282,20 +327,22 @@ func (s *OAuthServer) handleAuthorizationCode(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.issueTokenPair(w, clientID, authCode.Scope)
+	s.issueTokenPair(w, client, authCode.Scope)
 }
 
 func (s *OAuthServer) handleRefreshToken(w http.ResponseWriter, r *http.Request) {
 	refreshToken := r.FormValue("refresh_token")
 	clientID, clientSecret := clientCredentials(r)
 
-	if clientID != s.clientID || !s.verifyClientSecret(clientSecret) {
+	client := s.authenticate(clientID, clientSecret)
+	if client == nil {
 		tokenError(w, http.StatusUnauthorized, "invalid_client", "")
 		return
 	}
 
-	// Verify the refresh token JWT
-	claims, err := VerifyToken(refreshToken, s.secret)
+	// Verify the refresh token JWT with the authenticated client's key: a
+	// token issued to another client fails here.
+	claims, err := VerifyToken(refreshToken, client.signingKey)
 	if err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
 		return
@@ -305,22 +352,32 @@ func (s *OAuthServer) handleRefreshToken(w http.ResponseWriter, r *http.Request)
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "not a refresh token")
 		return
 	}
+	if claims.ClientID != client.ID {
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "refresh token was issued to another client")
+		return
+	}
 
-	// Check the token is stored and not revoked
+	// Check the token is stored, not revoked and bound to this client
 	tokenHash := HashToken(refreshToken)
-	if _, err := s.store.GetToken(tokenHash); err != nil {
+	stored, err := s.store.GetToken(tokenHash)
+	if err != nil {
 		tokenError(w, http.StatusBadRequest, "invalid_grant", err.Error())
+		return
+	}
+	if stored.ClientID != client.ID || stored.TokenType != "refresh" {
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "refresh token was issued to another client")
 		return
 	}
 
 	// Revoke old refresh token (rotation)
 	s.store.RevokeToken(tokenHash)
 
-	s.issueTokenPair(w, clientID, claims.Scope)
+	s.issueTokenPair(w, client, claims.Scope)
 }
 
-func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope string) {
+func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, client *Client, scope string) {
 	now := time.Now()
+	clientID := client.ID
 
 	accessClaims := TokenClaims{
 		Subject:   "litmus-user",
@@ -332,7 +389,7 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 		Issuer:    s.publicURL,
 	}
 
-	accessToken, err := SignToken(accessClaims, s.secret)
+	accessToken, err := SignToken(accessClaims, client.signingKey)
 	if err != nil {
 		tokenError(w, http.StatusInternalServerError, "server_error", "failed to sign access token")
 		return
@@ -348,7 +405,7 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 		Issuer:    s.publicURL,
 	}
 
-	refreshToken, err := SignToken(refreshClaims, s.secret)
+	refreshToken, err := SignToken(refreshClaims, client.signingKey)
 	if err != nil {
 		tokenError(w, http.StatusInternalServerError, "server_error", "failed to sign refresh token")
 		return
@@ -371,7 +428,7 @@ func (s *OAuthServer) issueTokenPair(w http.ResponseWriter, clientID, scope stri
 		ExpiresAt: now.Add(s.refreshTTL),
 	})
 
-	slog.Info("tokens issued", "client_id", clientID, "scope", scope)
+	slog.Info("tokens issued", "client_id", clientID, "client", client.Name, "scope", scope)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -473,19 +530,33 @@ func (s *OAuthServer) StartCleanupLoop(done <-chan struct{}) {
 }
 
 // ValidateAccessToken verifies an access token string (for middleware).
+// The token must be signed with the key of the client named in it, that
+// client must still be configured, and the stored record must belong to it.
 func (s *OAuthServer) ValidateAccessToken(tokenStr string) (*TokenClaims, error) {
-	claims, err := VerifyToken(tokenStr, s.secret)
+	unverified, err := peekClaims(tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	client := s.client(unverified.ClientID)
+	if client == nil {
+		return nil, errors.New("token issued to an unknown client")
+	}
+
+	claims, err := VerifyToken(tokenStr, client.signingKey)
 	if err != nil {
 		return nil, err
 	}
 
 	if claims.TokenType != "access" {
-		return nil, fmt.Errorf("not an access token")
+		return nil, errors.New("not an access token")
 	}
 
-	tokenHash := HashToken(tokenStr)
-	if _, err := s.store.GetToken(tokenHash); err != nil {
+	stored, err := s.store.GetToken(HashToken(tokenStr))
+	if err != nil {
 		return nil, fmt.Errorf("token not recognized: %w", err)
+	}
+	if stored.ClientID != client.ID || stored.TokenType != "access" {
+		return nil, errors.New("token record belongs to another client")
 	}
 
 	return claims, nil

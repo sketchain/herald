@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -82,8 +83,27 @@ const (
 	EnvPublicURL    = "LITMUS_PUBLIC_URL"
 	EnvLogLevel     = "LITMUS_LOG_LEVEL"
 	EnvDatabasePath = "LITMUS_DB_PATH"
-	EnvClientSecret = "LITMUS_CLIENT_SECRET"
+	// EnvClientSecretPrefix + the normalized client ID holds that client's
+	// secret; see ClientSecretEnv.
+	EnvClientSecretPrefix = "LITMUS_CLIENT_SECRET_"
 )
+
+// ClientSecretEnv returns the environment variable holding a client's secret:
+// LITMUS_CLIENT_SECRET_ followed by the client ID in upper case, with every
+// character other than A-Z and 0-9 replaced by "_"
+// (litmus-ios → LITMUS_CLIENT_SECRET_LITMUS_IOS).
+func ClientSecretEnv(clientID string) string {
+	var b strings.Builder
+	b.WriteString(EnvClientSecretPrefix)
+	for _, r := range strings.ToUpper(clientID) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
 
 // applyEnv overrides config fields with non-empty LITMUS_* environment variables.
 func applyEnv(cfg *Config) error {
@@ -92,7 +112,6 @@ func applyEnv(cfg *Config) error {
 		EnvPublicURL:    &cfg.Server.PublicURL,
 		EnvLogLevel:     &cfg.Server.LogLevel,
 		EnvDatabasePath: &cfg.Database.Path,
-		EnvClientSecret: &cfg.Auth.ClientSecret,
 	}
 	for name, dst := range str {
 		if v := os.Getenv(name); v != "" {
@@ -105,6 +124,11 @@ func applyEnv(cfg *Config) error {
 			return fmt.Errorf("%s must be a number, got %q", EnvPort, v)
 		}
 		cfg.Server.Port = port
+	}
+	for i := range cfg.Auth.Clients {
+		if v := os.Getenv(ClientSecretEnv(cfg.Auth.Clients[i].ID)); v != "" {
+			cfg.Auth.Clients[i].Secret = v
+		}
 	}
 	return nil
 }
@@ -167,7 +191,51 @@ func validate(cfg *Config) error {
 		cfg.Server.PublicURL = strings.TrimRight(cfg.Server.PublicURL, "/")
 	}
 
+	if err := validateAuth(&cfg.Auth); err != nil {
+		return err
+	}
+
 	cfg.Database.Path = ExpandHome(cfg.Database.Path)
 
+	return nil
+}
+
+var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func validateAuth(a *AuthConfig) error {
+	if a.LegacyClientID != "" || a.LegacyClientSecret != "" || len(a.LegacyRedirectURIs) > 0 {
+		return fmt.Errorf("auth.client_id / auth.client_secret / auth.redirect_uris were replaced by the auth.clients list (id, name, redirect_uris; secrets come from %s<ID> or the secret.<id> file) — see configs/litmus.example.yaml", EnvClientSecretPrefix)
+	}
+	if len(a.Clients) == 0 {
+		return fmt.Errorf("auth.clients must define at least one OAuth client")
+	}
+	ids := make(map[string]bool, len(a.Clients))
+	names := make(map[string]bool, len(a.Clients))
+	envs := make(map[string]string, len(a.Clients))
+	for i := range a.Clients {
+		c := &a.Clients[i]
+		c.ID = strings.TrimSpace(c.ID)
+		c.Name = strings.TrimSpace(c.Name)
+		if !clientIDPattern.MatchString(c.ID) {
+			return fmt.Errorf("auth.clients[%d].id must match %s, got %q", i, clientIDPattern, c.ID)
+		}
+		if c.Name == "" {
+			return fmt.Errorf("auth.clients[%d].name must not be empty (client %s)", i, c.ID)
+		}
+		if ids[c.ID] {
+			return fmt.Errorf("auth.clients: duplicate id %q", c.ID)
+		}
+		if names[strings.ToLower(c.Name)] {
+			return fmt.Errorf("auth.clients: duplicate name %q", c.Name)
+		}
+		env := ClientSecretEnv(c.ID)
+		if other, ok := envs[env]; ok {
+			return fmt.Errorf("auth.clients: ids %q and %q map to the same secret variable %s", other, c.ID, env)
+		}
+		if len(c.RedirectURIs) == 0 {
+			return fmt.Errorf("auth.clients[%d].redirect_uris must not be empty (client %s)", i, c.ID)
+		}
+		ids[c.ID], names[strings.ToLower(c.Name)], envs[env] = true, true, c.ID
+	}
 	return nil
 }

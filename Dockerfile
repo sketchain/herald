@@ -36,7 +36,7 @@ ENV LITMUS_HOST=0.0.0.0 \
 
 EXPOSE 8420
 
-# /config: litmus.yaml (optional) and the auto-generated OAuth client secret.
+# /config: litmus.yaml (optional) and the auto-generated OAuth client secrets (secret.<client id>).
 # /data:   the SQLite database.
 VOLUME ["/data", "/config"]
 
